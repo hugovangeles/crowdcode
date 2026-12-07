@@ -221,3 +221,31 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- CrowdCode specific ----
+# Node / Next.js
+node_modules/
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/tsconfig.tsbuildinfo
+*.tsbuildinfo
+npm-debug.log*
+
+# Local runtime data (SQLite DB, managed repos, worktrees)
+data/crowdcode.db
+data/*.db
+data/*.db-journal
+data/managed_repos/
+data/worktrees/
+backend/data/
+
+# OS / editor
+.DS_Store
+!frontend/src/lib/
+data/*.db-wal
+data/*.db-shm
+*.db.bak
+.env
+.env.*
+!.env.example

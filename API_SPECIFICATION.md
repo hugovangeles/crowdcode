@@ -1,0 +1,80 @@
+# CrowdCode — REST & WebSocket API Specification
+
+Base URL: `/api/v1` (OpenAPI interactive docs available at `/docs` and `/redoc`).
+
+## Authentication & Current User
+- `POST /api/v1/auth/register` — Register user and issue JWT bearer token.
+- `POST /api/v1/auth/login` — Authenticate with email/username & password.
+- `POST /api/v1/auth/logout` — Revoke/audit session logout.
+- `GET /api/v1/auth/me` — Current authenticated user + memberships.
+
+## Organizations & Teams
+- `GET /api/v1/organizations` — List user's organizations.
+- `POST /api/v1/organizations` — Create organization (caller becomes `organization_owner`).
+- `GET /api/v1/organizations/{id}` — Get organization details & members.
+- `POST /api/v1/organizations/{id}/members` — Invite/add member with role.
+
+## Projects & Roles
+- `GET /api/v1/projects` — List projects accessible to user.
+- `POST /api/v1/projects` — Create project + initialize `ProjectState` + `ProjectSettings`.
+- `GET /api/v1/projects/{id}` — Project overview + stats.
+- `PATCH /api/v1/projects/{id}` — Update project metadata or settings (admin/owner).
+- `POST /api/v1/projects/{id}/members` — Assign project roles (`project_admin`, `product_owner`, `developer`, `observer`).
+
+## Intents (Prompt Gateway)
+- `POST /api/v1/projects/{id}/intents` — Submit natural-language prompt; auto-classifies & optionally runs analysis.
+- `GET /api/v1/projects/{id}/intents` — Search/filter intents (`status`, `category`, `priority`, `contributor_id`, `q`).
+- `GET /api/v1/intents/{id}` — Intent detail, structured schema, impacts, versions.
+- `PATCH /api/v1/intents/{id}` — Revise intent without losing prompt history (`intent_versions`).
+- `POST /api/v1/intents/{id}/analyze` — Run Intent Analyst + Context Researcher + Conflict Detector.
+- `POST /api/v1/intents/{id}/clarify` — Add clarification answers and re-analyze.
+
+## Conflicts & AI Facilitator
+- `GET /api/v1/projects/{id}/conflicts` — List project conflicts with severity, status, and linked intents.
+- `GET /api/v1/conflicts/{id}` — Full conflict view (all sides, AI analysis, proposals, room ID).
+- `POST /api/v1/conflicts/{id}/analyze` — Re-run AI conflict & trade-off analysis.
+- `POST /api/v1/conflicts/{id}/proposals` — Create or AI-generate a multi-option `ResolutionProposal`.
+
+## Discussion Rooms
+- `GET /api/v1/projects/{id}/discussions` — List discussion rooms.
+- `GET /api/v1/discussions/{id}` — Room metadata, messages, participants, proposals, AI summary.
+- `POST /api/v1/discussions/{id}/messages` — Post message (optionally triggers AI Facilitator reply or @mention notification).
+- `POST /api/v1/discussions/{id}/summarize` — Generate AI summary + meeting recommendation.
+- `POST /api/v1/discussions/{id}/close` — Close room (requires approved decision, rejection, withdrawal, or owner deferral).
+
+## Consensus & Decisions
+- `POST /api/v1/proposals/{id}/approve` — Cast approval vote (verified against project approval policy & proposal version).
+- `POST /api/v1/proposals/{id}/reject` — Cast rejection vote with rationale.
+- `GET /api/v1/projects/{id}/decisions` — List immutable Decision Records.
+- `GET /api/v1/decisions/{id}` — Decision detail + traceability chain.
+- `POST /api/v1/decisions/{id}/supersede` — Create new decision version while preserving history.
+
+## Canonical Project State
+- `GET /api/v1/projects/{id}/state` — Current 4-layer state (`proposed`, `approved_target`, `implemented`, `validated`).
+- `GET /api/v1/projects/{id}/state/versions` — Historical state snapshots.
+- `POST /api/v1/projects/{id}/state/compare` — Diff two state versions with decision/commit provenance.
+
+## Central Coding Agent & Execution Queue
+- `GET /api/v1/projects/{id}/execution-queue` — Queue tasks, stages, agent runs, and logs.
+- `POST /api/v1/decisions/{id}/execute` — Enqueue an **approved** Decision for Central Agent execution (idempotent).
+- `GET /api/v1/execution-tasks/{id}` — Task detail, plan, code changes, validation runs, logs.
+- `POST /api/v1/execution-tasks/{id}/run` — Execute/advance task through Central Agent + Git + Validation pipeline.
+- `POST /api/v1/execution-tasks/{id}/cancel` — Cancel task safely.
+- `POST /api/v1/execution-tasks/{id}/pause` — Pause queued/waiting task.
+- `POST /api/v1/execution-tasks/{id}/resume` — Resume paused task.
+- `POST /api/v1/execution-tasks/{id}/retry` — Retry failed task.
+
+## Git, Pull Requests & Validation
+- `POST /api/v1/projects/{id}/repository/connect` — Connect GitHub repo or initialize local managed Git repo.
+- `GET /api/v1/projects/{id}/repository` — Repo info, branches, commit log, file tree, file viewer.
+- `GET /api/v1/projects/{id}/pull-requests` — List PRs with CI/validation status and AI review.
+- `POST /api/v1/pull-requests/{id}/approve` — Human PR review approval.
+- `POST /api/v1/pull-requests/{id}/merge` — Execute Merge Gate (checks tests + approvals + rebase/conflict check -> merge -> update `validated_state`).
+
+## Analytics, Notifications, Audit & Integrations
+- `GET /api/v1/projects/{id}/analytics` — Collaboration, AI, Engineering, and Productivity metrics (explicitly tagged `actual`, `calculated`, `estimated`).
+- `GET /api/v1/notifications` / `POST /api/v1/notifications/{id}/read` — In-app notification inbox.
+- `GET /api/v1/projects/{id}/audit-logs` — Immutable audit trail.
+- `GET /api/v1/projects/{id}/integrations` / `POST /api/v1/projects/{id}/integrations` — Configure LLM & GitHub providers (encrypted at rest, secrets masked on read).
+- `POST /api/v1/webhooks/github/{project_id}` — HMAC-SHA256 verified, idempotent GitHub webhook receiver.
+- `WS /ws/projects/{project_id}?token=...` — Real-time collaboration event stream.
