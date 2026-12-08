@@ -33,6 +33,13 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
 
+    # opencode compatibility: read the same layered config (system/IT > project > user) for providers,
+    # policies and agents. Empty dirs mean the OS defaults; tests and containers point them elsewhere.
+    opencode_compat_enabled: bool = True
+    opencode_system_dir: str = ""  # default: /Library/Application Support/opencode (macOS) or /etc/opencode
+    opencode_global_dir: str = ""  # default: ~/.config/opencode
+    opencode_managed_plist: str = ""  # default: /Library/Managed Preferences/ai.opencode.managed.plist (macOS MDM)
+
     # Git / Managed Repositories
     managed_repos_dir: str = str(DEFAULT_DATA_DIR / "managed_repos")
     worktrees_dir: str = str(DEFAULT_DATA_DIR / "worktrees")

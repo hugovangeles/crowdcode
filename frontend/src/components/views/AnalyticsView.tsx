@@ -14,6 +14,21 @@ export default function AnalyticsView() {
   });
 
   const data = analytics.data;
+  const shift = useQuery({
+    queryKey: ["shift-left", activeProjectId],
+    queryFn: () => apiFetch<Record<string, any>>(`/projects/${activeProjectId}/shift-left`),
+    enabled: !!activeProjectId,
+  });
+  const sl = shift.data;
+  const stageLabels: Record<string, string> = {
+    L0: "L0 Draft",
+    L1: "L1 Intent submit",
+    L2: "L2 Footprint",
+    L3: "L3 Plan",
+    L4: "L4 Executing",
+    L5: "L5 Merge",
+  };
+  const maxStage = sl ? Math.max(1, ...Object.values(sl.conflicts_by_stage as Record<string, number>)) : 1;
 
   return (
     <>
@@ -27,6 +42,47 @@ export default function AnalyticsView() {
               Explicitly separates measured actual telemetry from calculated ratios and AI-generated estimates.
             </p>
           </div>
+
+          {sl && (
+            <div className="cc-card p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">Shift-left: where conflicts are caught</h2>
+                <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold">
+                  ACTUAL TELEMETRY
+                </span>
+              </div>
+              <div className="grid md:grid-cols-[1fr_16rem] gap-5">
+                <div className="space-y-1.5">
+                  {Object.entries(sl.conflicts_by_stage as Record<string, number>).map(([stage, n]) => (
+                    <div key={stage} className="flex items-center gap-2 text-xs">
+                      <span className="w-28 shrink-0 text-[var(--text-muted)]">{stageLabels[stage] || stage}</span>
+                      <div className="flex-1 h-3 rounded bg-[var(--bg-muted)] overflow-hidden">
+                        <div
+                          className={`h-full ${stage === "L5" ? "bg-rose-500" : stage === "L4" ? "bg-amber-500" : "bg-blue-500"}`}
+                          style={{ width: `${(n / maxStage) * 100}%` }}
+                        />
+                      </div>
+                      <span className="w-6 text-right font-semibold tabular-nums">{n}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="text-xs space-y-1.5">
+                  <div>
+                    Caught before code (L0–L3):{" "}
+                    <strong>{sl.shift_left_ratio === null ? "no conflicts yet" : `${Math.round(sl.shift_left_ratio * 100)}%`}</strong>
+                  </div>
+                  <div>Merge-time git conflicts: <strong>{sl.merge_conflicts}</strong></div>
+                  <div>Resource conflicts (from footprints): <strong>{sl.resource_conflicts}</strong></div>
+                  <div className="pt-1.5 border-t border-[var(--border-subtle)]">
+                    AI cost per intent: median <strong>{sl.ai_cost_per_intent_ntd.median} NTD</strong>, max{" "}
+                    <strong>{sl.ai_cost_per_intent_ntd.max} NTD</strong> (budget {sl.ai_cost_per_intent_ntd.budget} NTD,{" "}
+                    {sl.ai_cost_per_intent_ntd.intents_at_budget} at budget)
+                  </div>
+                  <div className="text-[var(--text-muted)]">Sensitivity: {sl.conflict_sensitivity}</div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {data && (
             <div className="grid md:grid-cols-2 gap-5">

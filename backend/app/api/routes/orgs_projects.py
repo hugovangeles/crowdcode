@@ -264,6 +264,12 @@ def get_project(project_id: uuid.UUID, current_user: User = Depends(get_current_
             "require_ai_review_gate": settings.require_ai_review_gate if settings else False,
             "preferred_llm_provider": settings.preferred_llm_provider if settings else "local_dev",
             "preferred_coding_agent": settings.preferred_coding_agent if settings else "local_workspace_agent",
+            "conflict_sensitivity": settings.conflict_sensitivity if settings else "balanced",
+            "ai_budget_per_intent_ntd": settings.ai_budget_per_intent_ntd if settings else 100.0,
+            "usd_to_ntd_rate": settings.usd_to_ntd_rate if settings else 32.0,
+            "project_rule": settings.project_rule if settings else "",
+            "project_rule_synced_sha": settings.project_rule_synced_sha if settings else "",
+            "agent_overrides": settings.agent_overrides if settings else {},
         },
         "members": [
             {
@@ -306,6 +312,10 @@ def update_project(
             "require_ai_review_gate",
             "preferred_llm_provider",
             "preferred_coding_agent",
+            "conflict_sensitivity",
+            "ai_budget_per_intent_ntd",
+            "usd_to_ntd_rate",
+            "project_rule",
         ):
             val = getattr(body, field)
             if val is not None:
@@ -319,7 +329,7 @@ def update_project(
         actor_id=current_user.id,
         organization_id=project.organization_id,
         project_id=project.id,
-        details=body.model_dump(exclude_none=True),
+        details={k: (v if k != "project_rule" else f"<{len(v)} chars>") for k, v in body.model_dump(exclude_none=True).items()},
     )
     db.commit()
     return {"status": "updated", "project": ProjectOut.model_validate(project)}

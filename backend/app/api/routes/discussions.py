@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.agent_platform.registry import resolve_agent
 from app.ai.orchestrator import generate_facilitator_reply
 from app.api.deps import get_current_user, get_project_with_roles
 from app.core.database import get_db
@@ -193,6 +194,7 @@ def post_message(
             [{"option_key": o.option_key, "title": o.title} for o in opts],
             preferred_provider=provider,
             integration_configs=configs,
+            runtime=resolve_agent(db, room.project_id, "facilitator"),
         )
         record_ai_usage(
             db,

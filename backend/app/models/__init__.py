@@ -19,7 +19,7 @@ from app.models.execution import (
     ValidationRun,
 )
 from app.models.identity import Organization, OrganizationMember, Project, ProjectMember, ProjectSettings, User
-from app.models.intent import Intent, IntentDependency, IntentImpact, IntentVersion
+from app.models.intent import Intent, IntentDependency, IntentFootprint, IntentImpact, IntentVersion
 from app.models.platform import AIUsageRecord, AuditLog, IntegrationConfig, Notification, WebhookEvent
 from app.models.repository import Repository, RepositoryConnection
 from app.models.state import ProjectState, ProjectStateVersion
@@ -44,6 +44,7 @@ __all__ = [
     "IntegrationConfig",
     "Intent",
     "IntentDependency",
+    "IntentFootprint",
     "IntentImpact",
     "IntentVersion",
     "Notification",

@@ -249,3 +249,6 @@ data/*.db-shm
 .env
 .env.*
 !.env.example
+
+# Local DB backups
+data/backups/

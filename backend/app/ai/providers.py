@@ -102,31 +102,45 @@ class BaseLLMProvider:
 class OpenAIProvider(BaseLLMProvider):
     name = "openai"
 
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini", timeout: float = 60.0):
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gpt-4o-mini",
+        timeout: float = 60.0,
+        base_url: str = "https://api.openai.com/v1",
+        headers: dict[str, str] | None = None,
+        upstream_model: str = "",
+        name: str = "",
+        json_mode: bool = True,
+    ):
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        self.base_url = base_url.rstrip("/")
+        self.headers = dict(headers or {})
+        self.upstream_model = upstream_model or model
+        self.json_mode = json_mode
+        if name:
+            self.name = name
 
     def complete_json(self, system_prompt: str, user_content: str) -> LLMResult:
-        if not self.api_key:
-            raise LLMProviderError("OpenAI API key is not configured")
+        if not self.api_key and "Authorization" not in self.headers:
+            raise LLMProviderError(f"{self.name} API key is not configured")
         t0 = time.monotonic()
-        body = {
-            "model": self.model,
-            "response_format": {"type": "json_object"},
+        body: dict[str, Any] = {
+            "model": self.upstream_model,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
             ],
         }
+        if self.json_mode:
+            body["response_format"] = {"type": "json_object"}
+        headers = {**({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}), **self.headers}
         with httpx.Client(timeout=self.timeout) as client:
-            resp = client.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": f"Bearer {self.api_key}"},
-                json=body,
-            )
+            resp = client.post(f"{self.base_url}/chat/completions", headers=headers, json=body)
         if resp.status_code >= 400:
-            raise LLMProviderError(f"OpenAI HTTP {resp.status_code}: {resp.text[:300]}")
+            raise LLMProviderError(f"{self.name} HTTP {resp.status_code}: {resp.text[:300]}")
         payload = resp.json()
         content = payload["choices"][0]["message"]["content"] or ""
         usage = payload.get("usage", {})
@@ -151,17 +165,31 @@ class AnthropicProvider(BaseLLMProvider):
 
     name = "anthropic"
 
-    def __init__(self, api_key: str, model: str = "claude-opus-5-5", timeout: float = 180.0):
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "claude-opus-5-5",
+        timeout: float = 180.0,
+        base_url: str = "https://api.anthropic.com/v1",
+        headers: dict[str, str] | None = None,
+        upstream_model: str = "",
+        name: str = "",
+    ):
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        self.base_url = base_url.rstrip("/")
+        self.headers = dict(headers or {})
+        self.upstream_model = upstream_model or model
+        if name:
+            self.name = name
 
     def complete_json(self, system_prompt: str, user_content: str) -> LLMResult:
         if not self.api_key:
             raise LLMProviderError("Anthropic API key is not configured")
         t0 = time.monotonic()
         body = {
-            "model": self.model,
+            "model": self.upstream_model,
             "max_tokens": 16000,
             "system": system_prompt,
             "output_config": {"effort": "medium"},
@@ -169,11 +197,12 @@ class AnthropicProvider(BaseLLMProvider):
         }
         with httpx.Client(timeout=self.timeout) as client:
             resp = client.post(
-                "https://api.anthropic.com/v1/messages",
+                f"{self.base_url}/messages",
                 headers={
                     "x-api-key": self.api_key,
                     "anthropic-version": "2023-06-01",
                     "content-type": "application/json",
+                    **self.headers,
                 },
                 json=body,
             )

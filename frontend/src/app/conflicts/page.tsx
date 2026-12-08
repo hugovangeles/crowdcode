@@ -44,6 +44,14 @@ export default function ConflictsPage() {
             </span>
             <StatusBadge value={c.severity} />
             <StatusBadge value={c.status} />
+            {c.detected_stage && (
+              <span
+                className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400"
+                title={`Caught at ${c.detected_stage}${c.detected_by ? ` by ${c.detected_by}` : ""}`}
+              >
+                Caught at {c.detected_stage}
+              </span>
+            )}
           </div>
           <div className="font-semibold text-sm truncate">{c.topic}</div>
           <div className="text-xs text-[var(--text-muted)] line-clamp-1">

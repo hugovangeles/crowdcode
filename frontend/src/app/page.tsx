@@ -1,407 +1,385 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowRight, Bot, CheckCircle2, CircleAlert, Cpu, FileCheck2, Inbox, Plus } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  ArrowUpRight,
+  Bot,
+  CheckCircle2,
+  CircleAlert,
+  Cpu,
+  FileCheck2,
+  GitBranch,
+  Inbox,
+  Plus,
+  Radio,
+} from "lucide-react";
 import { AuthGate } from "@/components/AuthGate";
-import { AppShell, ProjectSummary } from "@/components/AppShell";
-import { ModalDialog } from "@/components/ModalDialog";
-import { describeRepo, RepoConnectForm } from "@/components/RepoConnectForm";
+import { AppShell, openNewProjectDialog, ProjectAvatar, ProjectSummary } from "@/components/AppShell";
+import { describeRepo } from "@/components/RepoConnectForm";
 import { StatusBadge } from "@/components/StatusBadge";
 import { apiFetch } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
 
+type Row = Record<string, any>;
+
 export default function OverviewPage() {
   const activeProjectId = useAppStore((s) => s.activeProjectId);
-  const setActiveProjectId = useAppStore((s) => s.setActiveProjectId);
   const wsEvents = useAppStore((s) => s.wsEvents);
-  const [wizardOpen, setWizardOpen] = useState(false);
-
-  useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("new") === "1") {
-      setWizardOpen(true);
-      window.history.replaceState(null, "", "/");
-    }
-  }, []);
-
-  const repo = useQuery({
-    queryKey: ["repo", activeProjectId, ""],
-    queryFn: () => apiFetch<Record<string, any>>(`/projects/${activeProjectId}/repository`),
-    enabled: !!activeProjectId,
-  });
-  const repoInfo = describeRepo(repo.data?.repository);
 
   const projects = useQuery({
     queryKey: ["projects"],
     queryFn: () => apiFetch<ProjectSummary[]>("/projects"),
   });
+  const project = (projects.data || []).find((p) => p.id === activeProjectId);
+
+  const repo = useQuery({
+    queryKey: ["repo", activeProjectId, ""],
+    queryFn: () => apiFetch<Row>(`/projects/${activeProjectId}/repository`),
+    enabled: !!activeProjectId,
+  });
+  const repoInfo = describeRepo(repo.data?.repository);
 
   const intents = useQuery({
     queryKey: ["intents", activeProjectId],
-    queryFn: () => apiFetch<Array<Record<string, any>>>(`/projects/${activeProjectId}/intents`),
+    queryFn: () => apiFetch<Row[]>(`/projects/${activeProjectId}/intents`),
     enabled: !!activeProjectId,
   });
-
   const conflicts = useQuery({
     queryKey: ["conflicts", activeProjectId],
-    queryFn: () => apiFetch<Array<Record<string, any>>>(`/projects/${activeProjectId}/conflicts`),
+    queryFn: () => apiFetch<Row[]>(`/projects/${activeProjectId}/conflicts`),
     enabled: !!activeProjectId,
   });
-
   const decisions = useQuery({
     queryKey: ["decisions", activeProjectId],
-    queryFn: () => apiFetch<Array<Record<string, any>>>(`/projects/${activeProjectId}/decisions`),
+    queryFn: () => apiFetch<Row[]>(`/projects/${activeProjectId}/decisions`),
     enabled: !!activeProjectId,
   });
-
   const tasks = useQuery({
     queryKey: ["tasks", activeProjectId],
-    queryFn: () => apiFetch<Array<Record<string, any>>>(`/projects/${activeProjectId}/execution-queue`),
+    queryFn: () => apiFetch<Row[]>(`/projects/${activeProjectId}/execution-queue`),
     enabled: !!activeProjectId,
   });
-
   const agents = useQuery({
     queryKey: ["agent-capabilities"],
-    queryFn: () => apiFetch<Array<Record<string, any>>>("/agents/capabilities"),
+    queryFn: () => apiFetch<Row[]>("/agents/capabilities"),
   });
 
   const unresolvedConflicts = (conflicts.data || []).filter((c) => c.status !== "Resolved");
   const pendingIntents = (intents.data || []).filter((i) => !["Completed", "Rejected"].includes(i.status));
   const activeTasks = (tasks.data || []).filter((t) => !["Completed", "Cancelled"].includes(t.status));
 
+  const noProjects = projects.isSuccess && (projects.data || []).length === 0;
+
   return (
     <AuthGate>
       <AppShell>
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h1 className="text-xl font-bold tracking-tight">Overview</h1>
-              <p className="text-sm text-[var(--text-muted)]">
-                Your projects, what needs attention, and where the Central Coding Agent writes code.
-              </p>
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setWizardOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-muted)] text-sm font-semibold"
-              >
-                <Plus className="w-4 h-4" />
-                New project
-              </button>
-              <Link
-                href="/prompts"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition"
-              >
-                New prompt
-                <ArrowRight className="w-4 h-4" />
-              </Link>
-            </div>
-          </div>
-
-          <div className="cc-card p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-start gap-2 min-w-0">
-              {repoInfo.ok ? (
-                <CheckCircle2 className="w-4 h-4 mt-0.5 text-emerald-500 shrink-0" />
-              ) : (
-                <CircleAlert className="w-4 h-4 mt-0.5 text-amber-500 shrink-0" />
-              )}
-              <div className="min-w-0">
-                <div className="text-xs text-[var(--text-muted)]">Repository for the active project</div>
-                <div className="text-sm font-semibold truncate">{repo.data ? repoInfo.label : "Loading…"}</div>
-                <div className="text-xs text-[var(--text-muted)]">{repoInfo.detail}</div>
-              </div>
-            </div>
-            <Link
-              href="/repository"
-              className="px-3 py-1.5 rounded-md border border-[var(--border-subtle)] text-xs font-semibold hover:bg-[var(--bg-muted)]"
-            >
-              {repoInfo.ok ? "View code" : "Connect a repository"}
-            </Link>
-          </div>
-
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="cc-card p-4">
-              <div className="flex items-center justify-between text-xs text-[var(--text-muted)] mb-1">
-                <span>Open prompts</span>
-                <Inbox className="w-4 h-4 text-blue-500" />
-              </div>
-              <div className="text-2xl font-bold">{pendingIntents.length}</div>
-              <div className="text-xs text-[var(--text-muted)] mt-1">{(intents.data || []).length} total submitted</div>
-            </div>
-
-            <div className="cc-card p-4">
-              <div className="flex items-center justify-between text-xs text-[var(--text-muted)] mb-1">
-                <span>Open conflicts</span>
-                <AlertTriangle className="w-4 h-4 text-rose-500" />
-              </div>
-              <div className="text-2xl font-bold">{unresolvedConflicts.length}</div>
-              <div className="text-xs text-[var(--text-muted)] mt-1">{(conflicts.data || []).length} total detected</div>
-            </div>
-
-            <div className="cc-card p-4">
-              <div className="flex items-center justify-between text-xs text-[var(--text-muted)] mb-1">
-                <span>Decisions</span>
-                <FileCheck2 className="w-4 h-4 text-emerald-500" />
-              </div>
-              <div className="text-2xl font-bold">{(decisions.data || []).length}</div>
-              <div className="text-xs text-[var(--text-muted)] mt-1">Traceable to Project State</div>
-            </div>
-
-            <div className="cc-card p-4">
-              <div className="flex items-center justify-between text-xs text-[var(--text-muted)] mb-1">
-                <span>Active coding tasks</span>
-                <Cpu className="w-4 h-4 text-amber-500" />
-              </div>
-              <div className="text-2xl font-bold">{activeTasks.length}</div>
-              <div className="text-xs text-[var(--text-muted)] mt-1">{(tasks.data || []).length} total queued</div>
-            </div>
-          </div>
-
-          <div className="grid lg:grid-cols-3 gap-5">
-            <div className="cc-card p-4 lg:col-span-2 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">Recent prompts</h2>
-                <Link href="/prompts" className="text-xs text-blue-600 dark:text-blue-400 hover:underline">
-                  All prompts
+        {noProjects ? (
+          <EmptyProjects />
+        ) : (
+          <div className="space-y-6">
+            {/* Project hero */}
+            <section className="cc-card overflow-hidden">
+              <div className="p-5 md:p-6 flex flex-wrap items-start justify-between gap-4 bg-gradient-to-br from-blue-500/10 via-transparent to-violet-500/10">
+                <div className="flex items-start gap-4 min-w-0">
+                  {project ? (
+                    <ProjectAvatar project={project} size="lg" />
+                  ) : (
+                    <span className="w-10 h-10 rounded-xl bg-[var(--bg-muted)] shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <h1 className="text-xl font-bold tracking-tight truncate">{project?.name || "Overview"}</h1>
+                    <p className="text-sm text-[var(--text-muted)] mt-0.5 line-clamp-2 max-w-2xl">
+                      {project?.description || "What needs attention, and where the Central Coding Agent writes code."}
+                    </p>
+                    {project && (
+                      <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                        <StatusBadge value={project.status} />
+                        {project.your_roles.map((r) => (
+                          <span
+                            key={r}
+                            className="px-2 py-0.5 rounded-full text-[11px] font-medium border border-[var(--border-subtle)] text-[var(--text-muted)]"
+                          >
+                            {r}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <Link
+                  href="/prompts"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-sm transition"
+                >
+                  New prompt
+                  <ArrowRight className="w-4 h-4" />
                 </Link>
               </div>
-              {(intents.data || []).length === 0 ? (
-                <div className="py-8 text-center text-sm text-[var(--text-muted)]">
-                  No prompts yet. Open Prompts to submit one.
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {(intents.data || []).slice(0, 5).map((intent) => (
-                    <div
-                      key={intent.id}
-                      className="p-3 rounded-lg border border-[var(--border-subtle)] flex items-start justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-medium truncate">{intent.title}</div>
-                        <div className="text-xs text-[var(--text-muted)] mt-0.5 line-clamp-1">
-                          {intent.contributor?.full_name}: &ldquo;{intent.original_prompt}&rdquo;
-                        </div>
-                      </div>
-                      <StatusBadge value={intent.status} />
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
 
-            <div className="space-y-5">
-              <div className="cc-card p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold flex items-center gap-1.5">
-                    <Bot className="w-4 h-4 text-blue-500" />
-                    Coding Agent Health
-                  </h2>
-                  <Link href="/agent-settings" className="text-xs text-blue-600 dark:text-blue-400 hover:underline">
-                    Configure
-                  </Link>
-                </div>
-                <div className="space-y-2">
-                  {(agents.data || []).map((ag) => (
-                    <div key={ag.id} className="flex items-center justify-between text-xs py-1 border-b border-[var(--border-subtle)] last:border-0">
-                      <span className="font-medium truncate pr-2">{ag.display_name}</span>
-                      <StatusBadge value={ag.status} />
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="cc-card p-4 space-y-2">
-                <h2 className="text-sm font-semibold">Live Real-Time Feed</h2>
-                {wsEvents.length === 0 ? (
-                  <p className="text-xs text-[var(--text-muted)]">WebSocket connected. Live events appear here.</p>
-                ) : (
-                  <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                    {wsEvents.slice(0, 6).map((ev, idx) => (
-                      <div key={idx} className="text-xs p-2 rounded cc-muted">
-                        <span className="font-semibold text-blue-600 dark:text-blue-400">{ev.event}</span>
-                        <span className="text-[var(--text-muted)] ml-2">
-                          {new Date(ev.timestamp).toLocaleTimeString()}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="cc-card p-4">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-sm font-semibold">Projects</h2>
-              <button
-                type="button"
-                onClick={() => setWizardOpen(true)}
-                className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline"
-              >
-                + New project
-              </button>
-            </div>
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {(projects.data || []).map((p) => (
-                <div
-                  key={p.id}
-                  className={`p-3 rounded-lg border border-[var(--border-subtle)] flex flex-col ${
-                    activeProjectId === p.id ? "ring-2 ring-blue-500" : ""
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="font-semibold text-sm">{p.name}</div>
-                    <StatusBadge value={p.status} />
-                  </div>
-                  <p className="text-xs text-[var(--text-muted)] mt-1 line-clamp-2 flex-1">
-                    {p.description || "No description."}
-                  </p>
-                  <div className="flex items-center justify-between gap-2 mt-2 text-[11px] text-[var(--text-muted)]">
-                    <span className="truncate">Roles: {p.your_roles.join(", ")}</span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveProjectId(p.id)}
-                      disabled={activeProjectId === p.id}
-                      className={`px-2.5 py-1 rounded-md font-semibold shrink-0 ${
-                        activeProjectId === p.id
-                          ? "bg-blue-600 text-white"
-                          : "border border-[var(--border-subtle)] hover:bg-[var(--bg-muted)]"
+              <div className="px-5 md:px-6 py-3 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <GitBranch className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                  <span className="text-sm font-medium truncate">{repo.data ? repoInfo.label : "Loading repository…"}</span>
+                  {repo.data && (
+                    <span
+                      className={`inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${
+                        repoInfo.ok ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"
                       }`}
                     >
-                      {activeProjectId === p.id ? "Active" : "Switch"}
-                    </button>
+                      {repoInfo.ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <CircleAlert className="w-3.5 h-3.5" />}
+                      <span className="hidden sm:inline">{repoInfo.detail}</span>
+                    </span>
+                  )}
+                </div>
+                <Link
+                  href="/repository"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline shrink-0"
+                >
+                  {repoInfo.ok ? "View code" : "Connect a repository"}
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+            </section>
+
+            {/* Stats */}
+            <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <StatCard
+                href="/prompts"
+                label="Open prompts"
+                value={pendingIntents.length}
+                sub={`${(intents.data || []).length} submitted`}
+                icon={Inbox}
+                tone="blue"
+              />
+              <StatCard
+                href="/conflicts"
+                label="Open conflicts"
+                value={unresolvedConflicts.length}
+                sub={`${(conflicts.data || []).length} detected`}
+                icon={AlertTriangle}
+                tone={unresolvedConflicts.length ? "rose" : "slate"}
+              />
+              <StatCard
+                href="/history?tab=decisions"
+                label="Decisions"
+                value={(decisions.data || []).length}
+                sub="Traceable to project state"
+                icon={FileCheck2}
+                tone="emerald"
+              />
+              <StatCard
+                href="/execution"
+                label="Active coding tasks"
+                value={activeTasks.length}
+                sub={`${(tasks.data || []).length} queued in total`}
+                icon={Cpu}
+                tone="amber"
+              />
+            </section>
+
+            {/* Activity */}
+            <section className="grid lg:grid-cols-3 gap-5">
+              <div className="cc-card lg:col-span-2 flex flex-col">
+                <PanelHeader title="Recent prompts" icon={Inbox} href="/prompts" linkLabel="All prompts" />
+                {(intents.data || []).length === 0 ? (
+                  <div className="flex-1 py-12 flex flex-col items-center justify-center text-center gap-2">
+                    <Inbox className="w-8 h-8 text-[var(--text-muted)] opacity-50" />
+                    <p className="text-sm text-[var(--text-muted)]">No prompts yet.</p>
+                    <Link href="/prompts" className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline">
+                      Submit the first one
+                    </Link>
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-[var(--border-subtle)]">
+                    {(intents.data || []).slice(0, 6).map((intent) => (
+                      <li key={intent.id}>
+                        <Link
+                          href="/prompts"
+                          className="px-4 py-3 flex items-start gap-3 hover:bg-[var(--bg-muted)] transition"
+                        >
+                          <span
+                            className="w-7 h-7 rounded-full shrink-0 inline-flex items-center justify-center text-[11px] font-bold text-white"
+                            style={{ backgroundColor: intent.contributor?.avatar_color || "#64748b" }}
+                          >
+                            {(intent.contributor?.full_name || "?").charAt(0).toUpperCase()}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-sm font-medium truncate">{intent.title}</div>
+                            <div className="text-xs text-[var(--text-muted)] mt-0.5 line-clamp-1">
+                              <span className="font-medium">{intent.contributor?.full_name}</span> · &ldquo;
+                              {intent.original_prompt}&rdquo;
+                            </div>
+                          </div>
+                          <StatusBadge value={intent.status} />
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="space-y-5">
+                <div className="cc-card">
+                  <PanelHeader title="Coding agent health" icon={Bot} href="/agent-settings" linkLabel="Configure" />
+                  <ul className="px-4 pb-3 pt-1">
+                    {(agents.data || []).length === 0 && (
+                      <li className="py-3 text-xs text-[var(--text-muted)]">No agents registered.</li>
+                    )}
+                    {(agents.data || []).map((ag) => (
+                      <li
+                        key={ag.id}
+                        className="flex items-center justify-between gap-2 text-xs py-2 border-b border-[var(--border-subtle)] last:border-0"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${agentDot(ag.status)}`} />
+                          <span className="font-medium truncate">{ag.display_name}</span>
+                        </span>
+                        <StatusBadge value={ag.status} />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="cc-card">
+                  <div className="px-4 pt-4 pb-2 flex items-center justify-between">
+                    <h2 className="text-sm font-semibold flex items-center gap-1.5">
+                      <Activity className="w-4 h-4 text-violet-500" />
+                      Live feed
+                    </h2>
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                      <span className="relative flex w-2 h-2">
+                        <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75 animate-ping" />
+                        <span className="relative inline-flex w-2 h-2 rounded-full bg-emerald-500" />
+                      </span>
+                      Live
+                    </span>
+                  </div>
+                  <div className="px-4 pb-4">
+                    {wsEvents.length === 0 ? (
+                      <div className="py-6 flex flex-col items-center gap-1.5 text-center">
+                        <Radio className="w-6 h-6 text-[var(--text-muted)] opacity-50" />
+                        <p className="text-xs text-[var(--text-muted)]">Listening. Project events show up here as they happen.</p>
+                      </div>
+                    ) : (
+                      <ol className="relative border-l border-[var(--border-subtle)] ml-1 space-y-2.5 max-h-56 overflow-y-auto">
+                        {wsEvents.slice(0, 8).map((ev, idx) => (
+                          <li key={idx} className="pl-3 relative">
+                            <span className="absolute -left-[4.5px] top-1.5 w-2 h-2 rounded-full bg-violet-500" />
+                            <div className="text-xs font-semibold">{ev.event.replace(/[._]/g, " ")}</div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              {new Date(ev.timestamp).toLocaleTimeString()}
+                            </div>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
                   </div>
                 </div>
-              ))}
-            </div>
+              </div>
+            </section>
           </div>
-
-          <NewProjectWizard open={wizardOpen} onClose={() => setWizardOpen(false)} />
-        </div>
+        )}
       </AppShell>
     </AuthGate>
   );
 }
 
-function NewProjectWizard({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const qc = useQueryClient();
-  const setActiveProjectId = useAppStore((s) => s.setActiveProjectId);
-  const [created, setCreated] = useState<ProjectSummary | null>(null);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [orgId, setOrgId] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+const TONES = {
+  blue: "bg-blue-500/10 text-blue-600 dark:text-blue-400",
+  rose: "bg-rose-500/10 text-rose-600 dark:text-rose-400",
+  emerald: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+  amber: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
+  slate: "bg-slate-500/10 text-slate-500 dark:text-slate-400",
+} as const;
 
-  const orgs = useQuery({
-    queryKey: ["organizations"],
-    queryFn: () => apiFetch<Array<{ id: string; name: string }>>("/organizations"),
-    enabled: open,
-  });
-
-  function finish() {
-    setCreated(null);
-    setName("");
-    setDescription("");
-    setError("");
-    qc.invalidateQueries({ queryKey: ["projects"] });
-    qc.invalidateQueries({ queryKey: ["repo"] });
-    onClose();
-  }
-
-  async function createProject(e: React.FormEvent) {
-    e.preventDefault();
-    setError("");
-    const targetOrg = orgId || orgs.data?.[0]?.id;
-    if (!targetOrg) {
-      setError("You are not a member of any organization.");
-      return;
-    }
-    setBusy(true);
-    try {
-      const p = await apiFetch<ProjectSummary>("/projects", {
-        method: "POST",
-        body: JSON.stringify({ organization_id: targetOrg, name, description }),
-      });
-      setCreated(p);
-      setActiveProjectId(p.id);
-      qc.invalidateQueries({ queryKey: ["projects"] });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create project");
-    } finally {
-      setBusy(false);
-    }
-  }
-
+function StatCard({
+  href,
+  label,
+  value,
+  sub,
+  icon: Icon,
+  tone,
+}: {
+  href: string;
+  label: string;
+  value: number;
+  sub: string;
+  icon: typeof Inbox;
+  tone: keyof typeof TONES;
+}) {
   return (
-    <ModalDialog
-      open={open}
-      onClose={created ? finish : onClose}
-      title={created ? `Step 2 of 2 · Connect a repository to ${created.name}` : "Step 1 of 2 · New project"}
+    <Link
+      href={href}
+      className="group cc-card p-4 flex flex-col gap-3 hover:border-blue-500/50 hover:shadow-md transition"
     >
-      {!created ? (
-        <form onSubmit={createProject} className="space-y-4">
-          <div>
-            <label className="block text-xs font-medium mb-1">Organization</label>
-            <select className="cc-select" value={orgId || orgs.data?.[0]?.id || ""} onChange={(e) => setOrgId(e.target.value)}>
-              {(orgs.data || []).map((o) => (
-                <option key={o.id} value={o.id}>
-                  {o.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">Project name</label>
-            <input className="cc-input" required value={name} onChange={(e) => setName(e.target.value)} placeholder="Billing Engine v2" />
-          </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">Description</label>
-            <textarea
-              className="cc-textarea"
-              rows={3}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="What the project is and its scope"
-            />
-          </div>
-          {error && <p className="text-xs text-rose-500">{error}</p>}
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={onClose} className="px-3 py-1.5 rounded-md border border-[var(--border-subtle)] text-sm">
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={busy}
-              className="px-4 py-1.5 rounded-md bg-blue-600 disabled:opacity-60 text-white text-sm font-semibold"
-            >
-              {busy ? "Creating…" : "Create and continue"}
-            </button>
-          </div>
-        </form>
-      ) : (
-        <div className="space-y-4">
-          <p className="text-xs text-[var(--text-muted)]">
-            This is the repository the Central Coding Agent writes code to. Each approved decision is implemented on its
-            own branch, checked, and merged into the protected branch only through the merge gate.
-          </p>
-          <RepoConnectForm projectId={created.id} projectSlug={created.slug} onConnected={finish} submitLabel="Connect and finish" />
-          <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-3">
-            <span className="text-[11px] text-[var(--text-muted)]">
-              You can connect or change it later under Code.
-            </span>
-            <button
-              type="button"
-              onClick={finish}
-              className="px-3 py-1.5 rounded-md border border-[var(--border-subtle)] text-xs font-semibold hover:bg-[var(--bg-muted)]"
-            >
-              Skip for now
-            </button>
-          </div>
-        </div>
-      )}
-    </ModalDialog>
+      <div className="flex items-center justify-between">
+        <span className={`w-9 h-9 rounded-lg inline-flex items-center justify-center ${TONES[tone]}`}>
+          <Icon className="w-4.5 h-4.5" />
+        </span>
+        <ArrowUpRight className="w-4 h-4 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 transition" />
+      </div>
+      <div>
+        <div className="text-3xl font-bold tracking-tight tabular-nums">{value}</div>
+        <div className="text-sm font-medium mt-0.5">{label}</div>
+        <div className="text-xs text-[var(--text-muted)] mt-0.5">{sub}</div>
+      </div>
+    </Link>
+  );
+}
+
+function PanelHeader({
+  title,
+  icon: Icon,
+  href,
+  linkLabel,
+}: {
+  title: string;
+  icon: typeof Inbox;
+  href: string;
+  linkLabel: string;
+}) {
+  return (
+    <div className="px-4 pt-4 pb-2 flex items-center justify-between">
+      <h2 className="text-sm font-semibold flex items-center gap-1.5">
+        <Icon className="w-4 h-4 text-blue-500" />
+        {title}
+      </h2>
+      <Link href={href} className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline">
+        {linkLabel}
+      </Link>
+    </div>
+  );
+}
+
+function agentDot(status: string | undefined) {
+  const s = (status || "").toLowerCase();
+  if (["down", "offline", "error", "unavailable", "disabled"].some((k) => s.includes(k))) return "bg-rose-500";
+  if (["healthy", "online", "available", "active", "ready"].some((k) => s.includes(k))) return "bg-emerald-500";
+  if (["degraded", "busy", "warn"].some((k) => s.includes(k))) return "bg-amber-500";
+  return "bg-slate-400";
+}
+
+function EmptyProjects() {
+  return (
+    <div className="cc-card p-10 md:p-16 flex flex-col items-center text-center gap-3">
+      <span className="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-600 dark:text-blue-400 inline-flex items-center justify-center">
+        <GitBranch className="w-6 h-6" />
+      </span>
+      <h1 className="text-lg font-bold">Create your first project</h1>
+      <p className="text-sm text-[var(--text-muted)] max-w-md">
+        A project ties your team&rsquo;s prompts, decisions and the repository the Central Coding Agent writes to.
+      </p>
+      <button
+        type="button"
+        onClick={openNewProjectDialog}
+        className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold"
+      >
+        <Plus className="w-4 h-4" />
+        New project
+      </button>
+    </div>
   );
 }

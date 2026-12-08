@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.agent_platform.registry import resolve_agent
 from app.ai.orchestrator import detect_semantic_conflict, run_intent_analyst
 from app.models.conflict import (
     Conflict,
@@ -18,6 +19,7 @@ from app.models.intent import Intent, IntentDependency, IntentImpact, IntentVers
 from app.models.platform import IntegrationConfig
 from app.services.ai_usage import provider_label, record_ai_usage
 from app.services.audit import record_audit
+from app.services.footprint import run_footprint_stage, sensitivity_profile
 from app.services.notifications import notify_project_members
 from app.services.project_state import get_or_create_project_state, record_state_transition
 from app.services.realtime import ws_manager
@@ -35,6 +37,8 @@ def analyze_intent(db: Session, intent: Intent, actor_id: uuid.UUID | None = Non
     db.flush()
 
     preferred, configs = _get_project_llm_context(db, intent.project_id)
+    psettings = db.query(ProjectSettings).filter(ProjectSettings.project_id == intent.project_id).first()
+    profile = sensitivity_profile(psettings.conflict_sensitivity if psettings else "balanced")
     ps = get_or_create_project_state(db, intent.project_id)
     active_decisions = (
         db.query(Decision)
@@ -52,7 +56,10 @@ def analyze_intent(db: Session, intent: Intent, actor_id: uuid.UUID | None = Non
             {"decision_id": str(d.id), "decision_code": d.decision_code, "behavior": d.final_agreed_behavior}
             for d in active_decisions
         ],
+        # Project rule (like CLAUDE.md / AGENTS.md): standing rules every agent must respect.
+        "project_rule": (psettings.project_rule if psettings else "")[:8000],
     }
+    analyst_rt = resolve_agent(db, intent.project_id, "intent-analyst", intent_id=intent.id)
     analyst_res = run_intent_analyst(
         intent.original_prompt,
         title=intent.title,
@@ -60,13 +67,14 @@ def analyze_intent(db: Session, intent: Intent, actor_id: uuid.UUID | None = Non
         preferred_provider=preferred,
         integration_configs=configs,
         context=context,
+        runtime=analyst_rt,
     )
     record_ai_usage(
         db,
         project_id=intent.project_id,
         agent_role="IntentAnalyst",
         result=analyst_res,
-        requested_provider=preferred,
+        requested_provider=analyst_rt.requested,
         resource_type="intent",
         resource_id=intent.id,
     )
@@ -155,19 +163,21 @@ def analyze_intent(db: Session, intent: Intent, actor_id: uuid.UUID | None = Non
         }
         for i in active_intents
     ]
+    detector_rt = resolve_agent(db, intent.project_id, "conflict-detector", intent_id=intent.id)
     conflict_res = detect_semantic_conflict(
         new_payload,
         existing_payloads,
         context,
         preferred_provider=preferred,
         integration_configs=configs,
+        runtime=detector_rt,
     )
     record_ai_usage(
         db,
         project_id=intent.project_id,
         agent_role="ConflictDetector",
         result=conflict_res,
-        requested_provider=preferred,
+        requested_provider=detector_rt.requested,
         resource_type="intent",
         resource_id=intent.id,
     )
@@ -175,10 +185,12 @@ def analyze_intent(db: Session, intent: Intent, actor_id: uuid.UUID | None = Non
     relationship = cdata.get("relationship", "compatible")
     conflict_confidence = float(cdata.get("confidence_score", 0.9))
     # Low-confidence conflicts request clarification instead of blocking the intents.
-    blocking = conflict_confidence >= 0.60
+    # The threshold follows the project's conflict sensitivity (strict 0.50 / balanced 0.60 / quiet 0.75).
+    blocking = conflict_confidence >= profile["semantic_block"]
     duplicate_of: list[str] = []
 
     conflict_obj: Conflict | None = None
+    involved_ids: list[uuid.UUID] = []
     if relationship == "unclear":
         intent.status = "Draft"
     elif relationship == "duplicate" and cdata.get("duplicate_of_intent_ids"):
@@ -236,6 +248,8 @@ def analyze_intent(db: Session, intent: Intent, actor_id: uuid.UUID | None = Non
                 severity=(cdata.get("severity") or "High") if blocking else "Low",
                 status="In Discussion" if blocking else "Needs Clarification",
                 affected_modules=intent.affected_modules,
+                detected_stage="L1",
+                detected_by="conflict-detector",
             )
             db.add(conflict_obj)
             db.flush()
@@ -408,6 +422,16 @@ def analyze_intent(db: Session, intent: Intent, actor_id: uuid.UUID | None = Non
     else:
         intent.status = "Ready"
 
+    # L2: impact footprint from the repository + deterministic overlap screening (funnel layer 1).
+    footprint_res: dict[str, Any] = {}
+    if relationship != "unclear":
+        skip = set(involved_ids)
+        try:
+            with db.begin_nested():
+                footprint_res = run_footprint_stage(db, intent, skip_intent_ids=skip)
+        except Exception as exc:  # noqa: BLE001 - footprinting is best effort, never blocks intent analysis
+            footprint_res = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+
     record_audit(
         db,
         action="intent.analyzed",
@@ -419,6 +443,7 @@ def analyze_intent(db: Session, intent: Intent, actor_id: uuid.UUID | None = Non
             "relationship": relationship,
             "confidence": impact.confidence_score,
             "conflict_id": str(conflict_obj.id) if conflict_obj else None,
+            "resource_conflicts": [rc["conflict_id"] for rc in footprint_res.get("resource_conflicts", [])],
         },
     )
     ws_manager.emit_sync(
@@ -443,6 +468,8 @@ def analyze_intent(db: Session, intent: Intent, actor_id: uuid.UUID | None = Non
         "analysis_provider": provider_label(analyst_res),
         "detector_provider": provider_label(conflict_res),
         "fallback_reasons": [r for r in (analyst_res.fallback_reason, conflict_res.fallback_reason) if r],
+        "conflict_sensitivity": psettings.conflict_sensitivity if psettings else "balanced",
+        "footprint": footprint_res,
     }
 
 

@@ -624,6 +624,24 @@ def merge_branch_via_gate(
     return {"merged": True, "conflict": False, "commit_sha": merge_sha}
 
 
+def commit_file_to_default_branch(repo: Repository, rel_path: str, content: str, message: str) -> str:
+    """Write one file on the protected branch and commit it (used for CrowdCode-managed files such as AGENTS.md).
+
+    Returns the new commit sha, or "" when the file already had this content.
+    """
+    repo_path = Path(repo.local_path)
+    target = _safe_join(repo_path, rel_path)
+    with merge_lock(repo.local_path):
+        _run_git(repo_path, ["checkout", repo.default_branch])
+        if target.exists() and target.read_text("utf-8") == content:
+            return ""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, "utf-8")
+        _run_git(repo_path, ["add", "--", rel_path])
+        _run_git(repo_path, ["commit", "-m", message, "--", rel_path])
+        return _run_git(repo_path, ["rev-parse", "HEAD"])
+
+
 def branch_head(repo: Repository, branch: str = "") -> str:
     return _run_git(Path(repo.local_path), ["rev-parse", branch or repo.default_branch])
 
@@ -663,6 +681,31 @@ def read_repo_file(repo: Repository, rel_path: str, ref: str = "") -> str:
         return _run_git(repo_path, ["show", f"{ref or repo.default_branch}:{rel_path}"])
     except GitOperationError as exc:
         raise FileNotFoundError(rel_path) from exc
+
+
+def grep_repo(repo: Repository, patterns: list[str], ref: str = "", ignore_case: bool = True, max_lines: int = 5000) -> list[tuple[str, int, str]]:
+    """Read-only ``git grep`` at a ref: returns (path, line, text). No match is not an error."""
+    repo_path = Path(repo.local_path)
+    if not patterns or not (repo_path / ".git").exists():
+        return []
+    rev = ref or repo.default_branch or "HEAD"
+    args = ["git", "grep", "-n", "-I", "-E", "--no-color"]
+    if ignore_case:
+        args.append("-i")
+    for pat in patterns:
+        args += ["-e", pat]
+    args += [rev, "--"]
+    proc = subprocess.run(args, cwd=str(repo_path), capture_output=True, text=True, timeout=60, shell=False, check=False, env=_git_env())
+    if proc.returncode not in (0, 1):
+        raise GitOperationError(f"git grep failed: {(proc.stderr or '').strip()[:300]}")
+    out: list[tuple[str, int, str]] = []
+    prefix = f"{rev}:"
+    for raw in proc.stdout.splitlines()[:max_lines]:
+        line = raw[len(prefix):] if raw.startswith(prefix) else raw
+        parts = line.split(":", 2)
+        if len(parts) == 3 and parts[1].isdigit():
+            out.append((parts[0], int(parts[1]), parts[2][:300]))
+    return out
 
 
 def list_repo_commits(repo: Repository, limit: int = 20) -> list[dict[str, str]]:

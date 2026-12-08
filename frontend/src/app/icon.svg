@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>CrowdCode</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+  </defs>
+  <!-- 實心圓角底板：在淺色、深色分頁列上都有足夠對比 -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.25" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="1.5"/>
+  <!-- 程式碼角括號 -->
+  <path d="M19 20 L8 32 L19 44" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M45 20 L56 32 L45 44" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 群眾：三個協作者匯聚成共識（綠點） -->
+  <circle cx="32" cy="21.5" r="5.5" fill="#34d399"/>
+  <circle cx="24.5" cy="38" r="5.5" fill="#ffffff"/>
+  <circle cx="39.5" cy="38" r="5.5" fill="#ffffff"/>
+</svg>

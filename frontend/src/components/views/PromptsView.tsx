@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, HelpCircle, Search, Send, Sparkles } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Footprints, HelpCircle, Search, Send, Sparkles } from "lucide-react";
+import { FootprintPanel } from "@/components/FootprintPanel";
 import { ModalDialog } from "@/components/ModalDialog";
 import { StatusBadge } from "@/components/StatusBadge";
 import { apiFetch } from "@/lib/api";
@@ -40,6 +41,29 @@ export default function PromptsView() {
   const [feedback, setFeedback] = useState("");
   const [clarifyTarget, setClarifyTarget] = useState<string | null>(null);
   const [clarifyText, setClarifyText] = useState("");
+  const [footprintTarget, setFootprintTarget] = useState<Record<string, any> | null>(null);
+  const [draftHints, setDraftHints] = useState<Array<{ kind: string; ref: string; message: string }>>([]);
+
+  // L0 Draft Copilot: checks the draft against approved decisions and the project rule only,
+  // never against other people's intents. Debounced; nothing is stored.
+  useEffect(() => {
+    if (!activeProjectId || prompt.trim().length < 12) {
+      setDraftHints([]);
+      return;
+    }
+    const handle = setTimeout(async () => {
+      try {
+        const res = await apiFetch<{ hints: Array<{ kind: string; ref: string; message: string }> }>(
+          `/projects/${activeProjectId}/intents/precheck`,
+          { method: "POST", body: JSON.stringify({ draft: prompt }) }
+        );
+        setDraftHints(res.hints || []);
+      } catch {
+        setDraftHints([]);
+      }
+    }, 1000);
+    return () => clearTimeout(handle);
+  }, [prompt, activeProjectId]);
 
   const intents = useQuery({
     queryKey: ["intents", activeProjectId, statusFilter, searchQ],
@@ -83,8 +107,13 @@ export default function PromptsView() {
       setTitle("");
       setModules("");
       setCriteria("");
+      const fp = res.analysis?.footprint || {};
+      const rc = (fp.resource_conflicts || []).length;
+      const deps = (fp.dependencies || []).length;
       setFeedback(
-        `Submitted (${res.intent.intent_category}) -> Relationship: ${res.analysis?.relationship || "analyzed"}`
+        `Submitted (${res.intent.intent_category}) -> Relationship: ${res.analysis?.relationship || "analyzed"}` +
+          (rc ? ` · L2 footprint found ${rc} resource overlap${rc > 1 ? "s" : ""}` : "") +
+          (deps ? ` · ordered after ${deps} schema change${deps > 1 ? "s" : ""}` : "")
       );
       qc.invalidateQueries({ queryKey: ["intents"] });
       qc.invalidateQueries({ queryKey: ["conflicts"] });
@@ -173,6 +202,18 @@ export default function PromptsView() {
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
               />
+              {draftHints.length > 0 && (
+                <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-1">
+                  <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1">
+                    <AlertTriangle className="w-3 h-3" /> L0 check (decisions and project rule only)
+                  </div>
+                  {draftHints.map((h, i) => (
+                    <div key={i} className="text-xs">
+                      {h.message}
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="grid md:grid-cols-2 gap-3">
                 <input
                   className="cc-input"
@@ -269,6 +310,15 @@ export default function PromptsView() {
                       </td>
                       <td className="whitespace-nowrap">
                         <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setFootprintTarget(intent)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--border-subtle)] text-xs hover:bg-[var(--bg-muted)]"
+                            title="Impact footprint (L2)"
+                          >
+                            <Footprints className="w-3 h-3" />
+                            Footprint
+                          </button>
                           {intent.status === "Draft" && (
                             <button
                               type="button"
@@ -297,6 +347,14 @@ export default function PromptsView() {
               </table>
             </div>
           </div>
+
+          <ModalDialog
+            open={!!footprintTarget}
+            onClose={() => setFootprintTarget(null)}
+            title={`Impact footprint: ${footprintTarget?.title || ""}`}
+          >
+            {footprintTarget && <FootprintPanel intentId={footprintTarget.id} />}
+          </ModalDialog>
 
           <ModalDialog
             open={!!clarifyTarget}

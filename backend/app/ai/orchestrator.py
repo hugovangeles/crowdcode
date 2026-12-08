@@ -682,6 +682,29 @@ def _finish(result: LLMResult | None, local: LLMResult, preferred: str, reason: 
     return mark_fallback(local, preferred, reason)
 
 
+def _runtime_call(
+    runtime: Any,
+    preferred_provider: str,
+    default_prompt: str,
+    payload: dict[str, Any],
+    schema: Any,
+    integration_configs: list[Any] | None,
+) -> tuple[LLMResult | None, str, str]:
+    """Call through a resolved AgentRuntime (registry spec + provider) when given, else the legacy path.
+
+    Returns (result, failure_or_skip_reason, requested_label).
+    """
+    if runtime is None:
+        ext, reason = call_structured(preferred_provider, default_prompt, payload, schema, integration_configs)
+        return ext, reason, preferred_provider
+    if runtime.skip_reason or runtime.provider is None:
+        return None, runtime.skip_reason, runtime.requested
+    ext, reason = call_structured(
+        runtime.requested, runtime.spec.system or default_prompt, payload, schema, provider=runtime.provider
+    )
+    return ext, reason, runtime.requested
+
+
 def run_intent_analyst(
     prompt: str,
     title: str = "",
@@ -689,8 +712,10 @@ def run_intent_analyst(
     preferred_provider: str = "local_dev",
     integration_configs: list[Any] | None = None,
     context: dict[str, Any] | None = None,
+    runtime: Any = None,
 ) -> LLMResult:
-    ext, reason = call_structured(
+    ext, reason, preferred_provider = _runtime_call(
+        runtime,
         preferred_provider,
         INTENT_ANALYST_PROMPT,
         {"prompt": prompt, "title": title, "hint_modules": affected_modules or [], "project_context": context or {}},
@@ -708,12 +733,14 @@ def detect_semantic_conflict(
     project_state: dict[str, Any],
     preferred_provider: str = "local_dev",
     integration_configs: list[Any] | None = None,
+    runtime: Any = None,
 ) -> LLMResult:
     """Compare a new intent against active intents & project state: conflict / duplicate / compatible / unclear."""
     # An unclear intent is never escalated to a conflict, whatever the provider says.
     if float(new_intent.get("confidence_score", 0.9)) < 0.60:
         return _local_conflict_detector(new_intent, existing_intents, project_state)
-    ext, reason = call_structured(
+    ext, reason, preferred_provider = _runtime_call(
+        runtime,
         preferred_provider,
         CONFLICT_DETECTOR_PROMPT,
         {"new_intent": new_intent, "existing_intents": existing_intents, "project_state": project_state},
@@ -739,8 +766,10 @@ def generate_facilitator_reply(
     proposal_options: list[dict[str, Any]],
     preferred_provider: str = "local_dev",
     integration_configs: list[Any] | None = None,
+    runtime: Any = None,
 ) -> LLMResult:
-    ext, reason = call_structured(
+    ext, reason, preferred_provider = _runtime_call(
+        runtime,
         preferred_provider,
         FACILITATOR_PROMPT,
         {"topic": topic, "messages": messages[-20:], "options": proposal_options},

@@ -81,3 +81,25 @@ class IntentImpact(Base, UUIDPrimaryKeyMixin):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     intent: Mapped["Intent"] = relationship(back_populates="impacts")
+
+
+class IntentFootprint(Base, UUIDPrimaryKeyMixin):
+    """L2 impact footprint: what an intent will touch, verified against the repository before any code is written.
+
+    Every item carries evidence (path + line) taken from the repo at ``repo_ref``; paths that do not exist are dropped.
+    """
+
+    __tablename__ = "intent_footprints"
+
+    intent_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("intents.id", ondelete="CASCADE"), index=True)
+    intent_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    repo_ref: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    keywords: Mapped[list[str]] = mapped_column(JSONType, default=list, nullable=False)
+    files: Mapped[list[dict]] = mapped_column(JSONType, default=list, nullable=False)  # {path, score, reasons, line}
+    symbols: Mapped[list[dict]] = mapped_column(JSONType, default=list, nullable=False)  # {name, kind, path, line}
+    apis: Mapped[list[dict]] = mapped_column(JSONType, default=list, nullable=False)  # {method, route, path, line}
+    tables: Mapped[list[dict]] = mapped_column(JSONType, default=list, nullable=False)  # {name, path, line}
+    invariants: Mapped[list[str]] = mapped_column(JSONType, default=list, nullable=False)
+    explorer: Mapped[str] = mapped_column(String(80), default="footprint-explorer/local-v1", nullable=False)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

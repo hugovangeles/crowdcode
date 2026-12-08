@@ -5,7 +5,19 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, conflicts, decisions, discussions, execution, git_prs, intents, orgs_projects, platform, project_state
+from app.api.routes import (
+    agent_platform,
+    auth,
+    conflicts,
+    decisions,
+    discussions,
+    execution,
+    git_prs,
+    intents,
+    orgs_projects,
+    platform,
+    project_state,
+)
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.security import decode_access_token
@@ -52,6 +64,7 @@ app.include_router(project_state.router, prefix=prefix)
 app.include_router(execution.router, prefix=prefix)
 app.include_router(git_prs.router, prefix=prefix)
 app.include_router(platform.router, prefix=prefix)
+app.include_router(agent_platform.router, prefix=prefix)
 
 
 @app.get("/health")

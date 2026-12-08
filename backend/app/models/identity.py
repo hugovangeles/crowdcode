@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -101,6 +101,15 @@ class ProjectSettings(Base, UUIDPrimaryKeyMixin):
     require_ai_review_gate: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     preferred_llm_provider: Mapped[str] = mapped_column(String(64), default="local_dev", nullable=False)
     preferred_coding_agent: Mapped[str] = mapped_column(String(64), default="local_workspace_agent", nullable=False)
+    # strict (recall first) | balanced | quiet (precision first)
+    conflict_sensitivity: Mapped[str] = mapped_column(String(16), default="balanced", nullable=False)
+    ai_budget_per_intent_ntd: Mapped[float] = mapped_column(Float, default=100.0, nullable=False)
+    usd_to_ntd_rate: Mapped[float] = mapped_column(Float, default=32.0, nullable=False)
+    # Markdown rules injected into every agent's context and synced to the repo as AGENTS.md.
+    project_rule: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    project_rule_synced_sha: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    # Per-project agent overrides: {agent_id: {model, system, steps, disabled, permissions}}
+    agent_overrides: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     project: Mapped["Project"] = relationship(back_populates="settings")

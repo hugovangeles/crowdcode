@@ -6,6 +6,7 @@ import { Bot } from "lucide-react";
 import { AuthGate } from "@/components/AuthGate";
 import { AppShell } from "@/components/AppShell";
 import { StatusBadge } from "@/components/StatusBadge";
+import { AgentRegistryPanel } from "@/components/AgentRegistryPanel";
 import { apiFetch } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
 
@@ -36,6 +37,7 @@ export default function AgentSettingsPage() {
     });
     setMsg("Agent orchestration settings saved.");
     qc.invalidateQueries({ queryKey: ["project-detail", activeProjectId] });
+    qc.invalidateQueries({ queryKey: ["agent-registry", activeProjectId] });
   }
 
   return (
@@ -75,6 +77,7 @@ export default function AgentSettingsPage() {
                   onChange={(e) => updateSettings({ preferred_llm_provider: e.target.value })}
                 >
                   <option value="local_dev">CrowdCode Local Semantic Analyzer</option>
+                  <option value="opencode">opencode config (agent model or default `model`)</option>
                   <option value="openai">OpenAI (Requires Key in Integrations)</option>
                   <option value="anthropic">Anthropic Claude (Requires Key)</option>
                   <option value="gemini">Google Gemini (Requires Key)</option>
@@ -96,6 +99,8 @@ export default function AgentSettingsPage() {
               </div>
             </div>
           )}
+
+          {activeProjectId && <AgentRegistryPanel projectId={activeProjectId} />}
 
           <div className="cc-card p-5 space-y-3">
             <h2 className="text-sm font-semibold">Provider Adapter Diagnostics (Real Runtime Checks)</h2>

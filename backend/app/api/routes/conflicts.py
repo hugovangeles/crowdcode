@@ -122,6 +122,8 @@ def _serialize_conflict(db: Session, c: Conflict) -> dict:
         "title": c.title,
         "topic": c.topic,
         "conflict_category": c.conflict_category,
+        "detected_stage": c.detected_stage,
+        "detected_by": c.detected_by,
         "severity": c.severity,
         "status": c.status,
         "affected_modules": c.affected_modules,

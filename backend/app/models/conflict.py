@@ -22,6 +22,10 @@ class Conflict(Base, UUIDPrimaryKeyMixin):
     detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    # Shift-left stage at which the conflict was caught: L0 draft, L1 intent submit, L2 footprint,
+    # L3 plan, L4 executing, L5 merge. Needed to measure the shift-left ratio.
+    detected_stage: Mapped[str] = mapped_column(String(8), default="L1", index=True, nullable=False)
+    detected_by: Mapped[str] = mapped_column(String(80), default="", nullable=False)  # agent id
 
     intent_links: Mapped[list["ConflictIntent"]] = relationship(back_populates="conflict", cascade="all, delete-orphan")
     analyses: Mapped[list["ConflictAnalysis"]] = relationship(back_populates="conflict", cascade="all, delete-orphan")

@@ -73,6 +73,10 @@ class ProjectUpdateRequest(BaseModel):
     require_ai_review_gate: bool | None = None
     preferred_llm_provider: str | None = None
     preferred_coding_agent: str | None = None
+    conflict_sensitivity: str | None = Field(default=None, pattern="^(strict|balanced|quiet)$")
+    ai_budget_per_intent_ntd: float | None = Field(default=None, ge=0, le=100000)
+    usd_to_ntd_rate: float | None = Field(default=None, gt=0, le=1000)
+    project_rule: str | None = Field(default=None, max_length=50000)
 
 
 class ProjectMemberAssignRequest(BaseModel):
