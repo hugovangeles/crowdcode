@@ -65,6 +65,8 @@ CrowdCode defines 10 logical AI roles behind a single `LLMProvider` abstraction 
   - **Mode B**: `controlled_parallel` — separate Git worktrees per independent task (`git worktree add`), verified for dependency freedom, serialized through a single Merge Queue.
 - **Protected Main Branch & Merge Queue**:
   - Execution branches (`crowdcode/task-<short_id>`) -> Automated Validation (`pytest`, syntax/lint, security scan) -> AI Code Review (advisory unless policy enforces) -> Pull Request -> Approval & Merge Gate -> Rebase/merge check -> Merge to `main` -> `ProjectState` (`validated_state`) bump.
+- **Durable queue & worker**: tasks live in the database. A worker thread started with the API (`app/services/worker.py`) recovers stale tasks at startup (heartbeat-based), then picks runnable tasks by priority or FIFO. Each run atomically claims its task (`UPDATE ... WHERE status IN (Queued, Ready, Blocked)`), commits progress at every stage, and checks for cancellation at each checkpoint. Any crash marks the task Failed with the reason while keeping its branch.
+- **Merge gate (detail)**: under a per-repository merge lock: sync the protected branch from the remote, merge it into the task branch in the task worktree, re-run validation on the integrated commit (`ValidationRun.run_type = "pre_merge"`), then merge (GitHub merge API when the PR lives on GitHub, otherwise a local `--no-ff` merge pushed to the remote; a rejected push rolls the local merge back). Conflicts abort cleanly and produce a resolution note with both sides' commit history.
 
 ## 5. Technology Stack
 

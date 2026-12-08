@@ -20,6 +20,30 @@ export default function SettingsPage() {
   });
 
   const policy = projectQuery.data?.settings?.approval_policy || {};
+  const projectSettings = projectQuery.data?.settings || {};
+
+  const prefsQuery = useQuery({
+    queryKey: ["notification-prefs"],
+    queryFn: () => apiFetch<Record<string, any>>(`/notifications/preferences`),
+  });
+  const muted: string[] = prefsQuery.data?.muted_event_types || [];
+
+  async function toggleMute(eventType: string, mute: boolean) {
+    const next = mute ? [...muted, eventType] : muted.filter((m) => m !== eventType);
+    await apiFetch(`/notifications/preferences`, {
+      method: "PUT",
+      body: JSON.stringify({ muted_event_types: next, muted_project_ids: prefsQuery.data?.muted_project_ids || [] }),
+    });
+    qc.invalidateQueries({ queryKey: ["notification-prefs"] });
+  }
+
+  async function saveProjectSetting(patch: Record<string, unknown>) {
+    if (!activeProjectId) return;
+    setSaved("");
+    await apiFetch(`/projects/${activeProjectId}`, { method: "PATCH", body: JSON.stringify(patch) });
+    setSaved("Project execution settings updated.");
+    qc.invalidateQueries({ queryKey: ["project-detail", activeProjectId] });
+  }
 
   async function savePolicy(patch: Record<string, unknown>) {
     if (!activeProjectId) return;
@@ -72,6 +96,68 @@ export default function SettingsPage() {
                   Require all conflicting stakeholders to approve resolution
                 </label>
               </div>
+            </div>
+          </div>
+
+          <div className="cc-card p-5 space-y-4">
+            <h2 className="text-sm font-semibold">Execution & Merge Gate</h2>
+            <div className="grid md:grid-cols-2 gap-4 text-sm">
+              <div>
+                <label htmlFor="exec-mode" className="block text-xs font-medium mb-1">Execution mode</label>
+                <select
+                  id="exec-mode"
+                  className="cc-input"
+                  value={projectSettings.execution_mode || "strict_sequential"}
+                  onChange={(e) => saveProjectSetting({ execution_mode: e.target.value })}
+                >
+                  <option value="strict_sequential">Strict sequential (one task at a time)</option>
+                  <option value="controlled_parallel">Controlled parallel (up to 3 worktrees)</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="queue-sched" className="block text-xs font-medium mb-1">Queue scheduling</label>
+                <select
+                  id="queue-sched"
+                  className="cc-input"
+                  value={projectSettings.queue_scheduling || "priority"}
+                  onChange={(e) => saveProjectSetting({ queue_scheduling: e.target.value })}
+                >
+                  <option value="priority">Priority first</option>
+                  <option value="fifo">First in, first out</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2 md:col-span-2">
+                <input
+                  id="ai-review-gate"
+                  type="checkbox"
+                  checked={!!projectSettings.require_ai_review_gate}
+                  onChange={(e) => saveProjectSetting({ require_ai_review_gate: e.target.checked })}
+                />
+                <label htmlFor="ai-review-gate" className="text-xs font-medium">
+                  Block merges when the AI code review reports errors (otherwise the review is advisory only)
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div className="cc-card p-5 space-y-3">
+            <h2 className="text-sm font-semibold">My Notifications</h2>
+            <p className="text-xs text-[var(--text-muted)]">{prefsQuery.data?.note}</p>
+            <div className="grid md:grid-cols-2 gap-2 text-xs">
+              {[
+                ["intent.*", "New and updated intents"],
+                ["conflict.*", "Conflict broadcasts"],
+                ["decision.*", "Decision approvals"],
+                ["execution.*", "Execution progress and results"],
+                ["pull_request.*", "Pull requests ready for review"],
+                ["validation.*", "Validation failures"],
+                ["merge.*", "Merge conflicts"],
+              ].map(([key, label]) => (
+                <label key={key} className="flex items-center gap-2">
+                  <input type="checkbox" checked={!muted.includes(key)} onChange={(e) => toggleMute(key, !e.target.checked)} />
+                  {label}
+                </label>
+              ))}
             </div>
           </div>
 

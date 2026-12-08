@@ -5,14 +5,10 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity,
   AlertTriangle,
-  BarChart3,
   Bell,
   Bot,
-  Boxes,
   Cpu,
-  FileCheck2,
   FolderGit2,
   GitPullRequest,
   History,
@@ -20,7 +16,6 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
-  MessageSquareText,
   Moon,
   Plug,
   Settings,
@@ -31,23 +26,39 @@ import {
 import { apiFetch, WS_BASE } from "@/lib/api";
 import { AuthUser, useAppStore } from "@/lib/store";
 
-const NAV_ITEMS = [
-  { href: "/", label: "Organization Dashboard", icon: LayoutDashboard },
-  { href: "/projects", label: "Projects", icon: Boxes },
-  { href: "/intents", label: "Intent Inbox", icon: Inbox },
-  { href: "/conflicts", label: "Conflict Center", icon: AlertTriangle },
-  { href: "/discussions", label: "Discussion Rooms", icon: MessageSquareText },
-  { href: "/project-state", label: "Project State", icon: Activity },
-  { href: "/decisions", label: "Decision History", icon: FileCheck2 },
-  { href: "/execution-queue", label: "Execution Queue", icon: Cpu },
-  { href: "/repository", label: "Code & Repository", icon: GitPullRequest },
-  { href: "/analytics", label: "Analytics", icon: BarChart3 },
-  { href: "/team", label: "Team Members", icon: Users },
-  { href: "/agent-settings", label: "AI Agent Settings", icon: Bot },
-  { href: "/integrations", label: "Integrations", icon: Plug },
-  { href: "/audit-logs", label: "Audit Logs", icon: History },
-  { href: "/settings", label: "Settings", icon: Settings },
+const NAV_SECTIONS: Array<{ title: string | null; items: Array<{ href: string; label: string; icon: typeof Bell }> }> = [
+  { title: null, items: [{ href: "/", label: "Overview", icon: LayoutDashboard }] },
+  {
+    title: "Collaborate & Develop",
+    items: [
+      { href: "/prompts", label: "Prompts", icon: Inbox },
+      { href: "/conflicts", label: "Conflicts", icon: AlertTriangle },
+    ],
+  },
+  {
+    title: "Delivery",
+    items: [
+      { href: "/execution", label: "Execution", icon: Cpu },
+      { href: "/repository", label: "Code", icon: GitPullRequest },
+      { href: "/history", label: "History", icon: History },
+    ],
+  },
+  {
+    title: "Admin",
+    items: [
+      { href: "/team", label: "Team", icon: Users },
+      { href: "/agent-settings", label: "AI agents", icon: Bot },
+      { href: "/integrations", label: "Integrations", icon: Plug },
+      { href: "/settings", label: "Settings", icon: Settings },
+    ],
+  },
 ];
+
+const NAV_ITEMS = NAV_SECTIONS.flatMap((s) => s.items);
+
+function isActive(pathname: string, href: string) {
+  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+}
 
 export interface ProjectSummary {
   id: string;
@@ -170,9 +181,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
 
         <div className="p-3 border-b border-[var(--border-subtle)]">
-          <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1">
-            Active Project
-          </label>
+          <div className="flex items-center justify-between mb-1">
+            <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              Active Project
+            </label>
+            <Link
+              href="/?new=1"
+              onClick={() => setMobileOpen(false)}
+              className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              + New
+            </Link>
+          </div>
           <select
             className="cc-select text-xs font-medium"
             value={activeProjectId || ""}
@@ -187,26 +207,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </select>
         </div>
 
-        <nav aria-label="Primary Navigation" className="flex-1 overflow-y-auto p-2 space-y-0.5">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = pathname === item.href;
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={() => setMobileOpen(false)}
-                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition ${
-                  active
-                    ? "bg-blue-600 text-white"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </Link>
-            );
-          })}
+        <nav aria-label="Primary Navigation" className="flex-1 overflow-y-auto p-2 space-y-3">
+          {NAV_SECTIONS.map((section) => (
+            <div key={section.title || "top"} className="space-y-0.5">
+              {section.title && (
+                <div className="px-3 pt-1 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  {section.title}
+                </div>
+              )}
+              {section.items.map((item) => {
+                const Icon = item.icon;
+                const active = isActive(pathname, item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileOpen(false)}
+                    className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition ${
+                      active
+                        ? "bg-blue-600 text-white"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{item.label}</span>
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         <div className="p-3 border-t border-[var(--border-subtle)] space-y-2">
@@ -260,7 +289,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <Menu className="w-5 h-5" />
             </button>
             <div className="text-sm font-semibold truncate">
-              {NAV_ITEMS.find((n) => n.href === pathname)?.label || "CrowdCode"}
+              {NAV_ITEMS.find((n) => isActive(pathname, n.href))?.label || "CrowdCode"}
             </div>
           </div>
 

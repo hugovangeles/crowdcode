@@ -139,6 +139,10 @@ def _serialize_conflict(db: Session, c: Conflict) -> dict:
             "confidence_score": latest_analysis.confidence_score,
             "provider_used": latest_analysis.provider_used,
             "tokens_used": latest_analysis.tokens_used,
+            "conflict_type": latest_analysis.conflict_type,
+            "missing_information": latest_analysis.missing_information,
+            "recommended_next_step": latest_analysis.recommended_next_step,
+            "fallback_reason": latest_analysis.fallback_reason,
         }
         if latest_analysis
         else None,

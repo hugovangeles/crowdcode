@@ -58,8 +58,8 @@ Base URL: `/api/v1` (OpenAPI interactive docs available at `/docs` and `/redoc`)
 - `GET /api/v1/projects/{id}/execution-queue` — Queue tasks, stages, agent runs, and logs.
 - `POST /api/v1/decisions/{id}/execute` — Enqueue an **approved** Decision for Central Agent execution (idempotent).
 - `GET /api/v1/execution-tasks/{id}` — Task detail, plan, code changes, validation runs, logs.
-- `POST /api/v1/execution-tasks/{id}/run` — Execute/advance task through Central Agent + Git + Validation pipeline.
-- `POST /api/v1/execution-tasks/{id}/cancel` — Cancel task safely.
+- `POST /api/v1/execution-tasks/{id}/run` — Run a queued task now (the background worker also drains the queue). Returns 409 if another runner already claimed it.
+- `POST /api/v1/execution-tasks/{id}/cancel` — Cancel a task; a running task stops at its next checkpoint and its PR is closed.
 - `POST /api/v1/execution-tasks/{id}/pause` — Pause queued/waiting task.
 - `POST /api/v1/execution-tasks/{id}/resume` — Resume paused task.
 - `POST /api/v1/execution-tasks/{id}/retry` — Retry failed task.
@@ -73,7 +73,10 @@ Base URL: `/api/v1` (OpenAPI interactive docs available at `/docs` and `/redoc`)
 
 ## Analytics, Notifications, Audit & Integrations
 - `GET /api/v1/projects/{id}/analytics` — Collaboration, AI, Engineering, and Productivity metrics (explicitly tagged `actual`, `calculated`, `estimated`).
-- `GET /api/v1/notifications` / `POST /api/v1/notifications/{id}/read` — In-app notification inbox.
+- `GET /api/v1/notifications` / `POST /api/v1/notifications/{id}/read` / `POST /api/v1/notifications/read-all` — In-app notification inbox.
+- `GET|PUT /api/v1/notifications/preferences` — `{muted_event_types: ["pull_request.*", ...], muted_project_ids: [...]}`. Muting applies to project broadcasts only; notifications addressed to a person (conflict stakeholder, @mention) are always delivered.
+- `POST /api/v1/pull-requests/{id}/merge` — Merge gate. Returns `{merged: true, commit_sha}`, or `{merged: false, conflict: true, conflict_files, history, resolution}`, or `{merged: false, validation_failed: true}` when re-validation after integrating the latest protected branch fails. 403 when a gate condition is unmet (decision no longer Approved, validation not passed, no human approval, GitHub checks failing/pending).
+- `GET /health` — Includes background worker status (`running`, `processed`, `last_error`).
 - `GET /api/v1/projects/{id}/audit-logs` — Immutable audit trail.
 - `GET /api/v1/projects/{id}/integrations` / `POST /api/v1/projects/{id}/integrations` — Configure LLM & GitHub providers (encrypted at rest, secrets masked on read).
 - `POST /api/v1/webhooks/github/{project_id}` — HMAC-SHA256 verified, idempotent GitHub webhook receiver.

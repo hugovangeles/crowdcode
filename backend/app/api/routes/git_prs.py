@@ -16,6 +16,7 @@ from app.git_vcs.service import (
 )
 from app.models.execution import CodeChange, PullRequest, ValidationResult, ValidationRun
 from app.models.identity import User
+from app.models.repository import RepositoryConnection
 from app.services.audit import record_audit
 from app.services.execution_engine import approve_pull_request, merge_pull_request
 
@@ -23,12 +24,30 @@ router = APIRouter(tags=["Git & Pull Requests"])
 
 
 class RepoConnectRequest(BaseModel):
-    provider: str = "local_git"  # local_git | github
+    provider: str = "local_git"  # local_git (managed) | github | git (any https/ssh remote) | local_path
     repo_name: str = Field(min_length=2)
     remote_url: str = ""
+    local_path: str = ""
     default_branch: str = "main"
     access_token: str = ""
     webhook_secret: str = ""
+
+
+def _repo_out(db: Session, repo) -> dict:
+    conn = db.query(RepositoryConnection).filter(RepositoryConnection.repository_id == repo.id).first()
+    return {
+        "id": str(repo.id),
+        "provider": repo.provider,
+        "repo_name": repo.repo_name,
+        "remote_url": repo.remote_url,
+        "local_path": repo.local_path,
+        "default_branch": repo.default_branch,
+        "protected_branches": repo.protected_branches,
+        "is_connected": repo.is_connected,
+        "connection_status": conn.status if conn else ("managed" if repo.provider == "local_git" else "unknown"),
+        "has_token": bool(conn and conn.access_token_encrypted),
+        "last_synced_at": repo.last_synced_at.isoformat() if repo.last_synced_at else None,
+    }
 
 
 @router.post("/projects/{project_id}/repository/connect")
@@ -56,6 +75,7 @@ def connect_project_repo(
             default_branch=body.default_branch,
             access_token=body.access_token,
             webhook_secret=body.webhook_secret,
+            local_path=body.local_path,
         )
     except ValueError as exc:
         db.rollback()
@@ -70,14 +90,7 @@ def connect_project_repo(
         details={"provider": repo.provider, "repo_name": repo.repo_name},
     )
     db.commit()
-    return {
-        "id": str(repo.id),
-        "provider": repo.provider,
-        "repo_name": repo.repo_name,
-        "default_branch": repo.default_branch,
-        "protected_branches": repo.protected_branches,
-        "is_connected": repo.is_connected,
-    }
+    return _repo_out(db, repo)
 
 
 @router.get("/projects/{project_id}/repository")
@@ -104,16 +117,7 @@ def get_project_repo(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
 
     return {
-        "repository": {
-            "id": str(repo.id),
-            "provider": repo.provider,
-            "repo_name": repo.repo_name,
-            "remote_url": repo.remote_url,
-            "local_path": repo.local_path,
-            "default_branch": repo.default_branch,
-            "protected_branches": repo.protected_branches,
-            "is_connected": repo.is_connected,
-        },
+        "repository": _repo_out(db, repo),
         "branches": list_repo_branches(repo),
         "files": list_repo_files(repo),
         "commits": list_repo_commits(repo, limit=25),

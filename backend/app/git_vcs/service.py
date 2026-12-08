@@ -277,10 +277,21 @@ def connect_repository(
     default_branch: str = "main",
     access_token: str = "",
     webhook_secret: str = "",
+    local_path: str = "",
 ) -> Repository:
+    if provider == "local_path":
+        return _connect_existing_local_folder(
+            db,
+            project_id=project_id,
+            repo_name=repo_name,
+            local_path=local_path,
+            default_branch=default_branch,
+        )
     remote_url = validate_remote_url(remote_url)
     if provider == "github" and "/" not in repo_name:
         raise ValueError("GitHub repo_name must be 'owner/name'")
+    if provider == "github" and access_token:
+        verify_github_write_access(access_token, repo_name)
     repo = ensure_project_repository(
         db,
         project_id=project_id,
@@ -337,6 +348,88 @@ def connect_repository(
     else:
         conn.status = "configured_no_token"
     repo.is_connected = conn.status == "connected"
+    db.flush()
+    return repo
+
+
+def verify_github_write_access(token: str, repo_name: str) -> None:
+    """Ask GitHub whether this token can push to owner/name; raise ValueError with the reason if not."""
+    try:
+        resp = _github(token, "GET", f"/repos/{repo_name}")
+    except httpx.HTTPError as exc:
+        raise ValueError(f"Could not reach GitHub to verify the token: {exc}") from exc
+    if resp.status_code == 401:
+        raise ValueError("GitHub rejected the access token (401). Check that it is valid and not expired.")
+    if resp.status_code == 404:
+        raise ValueError(
+            f"GitHub repository '{repo_name}' was not found, or the token has no access to it."
+        )
+    if resp.status_code >= 400:
+        raise ValueError(f"GitHub returned HTTP {resp.status_code} while verifying the repository.")
+    perms = (resp.json() or {}).get("permissions") or {}
+    if perms and not perms.get("push"):
+        raise ValueError(
+            "The token can read this repository but cannot push to it. "
+            "Give it Contents: Read and write (fine-grained) or the repo scope (classic)."
+        )
+
+
+def _connect_existing_local_folder(
+    db: Session,
+    *,
+    project_id: uuid.UUID,
+    repo_name: str,
+    local_path: str,
+    default_branch: str,
+) -> Repository:
+    """Use a git repository that already exists on this machine as the project's repository.
+
+    The Central Coding Agent works in its own worktrees and merges into `default_branch` of
+    this folder, so the folder must be a clean git repository with that branch.
+    """
+    if not get_settings().allow_local_git_remotes:
+        raise ValueError("Connecting a local folder is disabled on this server (production mode)")
+    raw = local_path.strip()
+    if not raw:
+        raise ValueError("Enter the absolute path of a local git repository")
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ValueError("The local path must be absolute, e.g. /Users/you/code/my-app")
+    path = path.resolve()
+    if not path.is_dir():
+        raise ValueError(f"Folder not found: {path}")
+    if not (path / ".git").exists():
+        raise ValueError(f"{path} is not a git repository (no .git). Run `git init` there and commit once first.")
+    try:
+        _run_git(path, ["rev-parse", "HEAD"])
+    except GitOperationError as exc:
+        raise ValueError("The repository has no commits yet. Make an initial commit first.") from exc
+    if not _run_git(path, ["branch", "--list", default_branch]):
+        raise ValueError(f"Branch '{default_branch}' does not exist in {path}")
+    if _run_git(path, ["status", "--porcelain"]):
+        raise ValueError(
+            "The folder has uncommitted changes. Commit or stash them first: the agent checks out and "
+            f"merges into '{default_branch}' in this folder."
+        )
+
+    repo = db.query(Repository).filter(Repository.project_id == project_id).first()
+    if not repo:
+        repo = Repository(project_id=project_id, repo_name=repo_name or path.name, local_path=str(path))
+        db.add(repo)
+    conn = db.query(RepositoryConnection).filter(RepositoryConnection.repository_id == repo.id).first() if repo.id else None
+    db.flush()
+    if not conn:
+        conn = RepositoryConnection(repository_id=repo.id, auth_type="none")
+        db.add(conn)
+    conn.status = "connected"
+    repo.provider = "local_path"
+    repo.repo_name = repo_name or path.name
+    repo.remote_url = ""
+    repo.local_path = str(path)
+    repo.default_branch = default_branch
+    repo.protected_branches = [default_branch]
+    repo.is_connected = True
+    repo.last_synced_at = datetime.now(UTC)
     db.flush()
     return repo
 
