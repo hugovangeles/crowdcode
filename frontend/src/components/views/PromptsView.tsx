@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Footprints, HelpCircle, Search, Send, Sparkles } from "lucide-react";
 import { FootprintPanel } from "@/components/FootprintPanel";
@@ -30,6 +30,11 @@ const SAMPLE_PROMPTS = [
 export default function PromptsView() {
   const qc = useQueryClient();
   const activeProjectId = useAppStore((s) => s.activeProjectId);
+  const tutorialPrefill = useAppStore((s) => s.tutorialPrefill);
+  const setTutorialPrefill = useAppStore((s) => s.setTutorialPrefill);
+  const tutorialProjectId = useAppStore((s) => s.tutorialProjectId);
+  const inTutorial = !!activeProjectId && activeProjectId === tutorialProjectId;
+  const promptRef = useRef<HTMLTextAreaElement>(null);
   const [prompt, setPrompt] = useState("");
   const [title, setTitle] = useState("");
   const [priority, setPriority] = useState("high");
@@ -43,6 +48,15 @@ export default function PromptsView() {
   const [clarifyText, setClarifyText] = useState("");
   const [footprintTarget, setFootprintTarget] = useState<Record<string, any> | null>(null);
   const [draftHints, setDraftHints] = useState<Array<{ kind: string; ref: string; message: string }>>([]);
+
+  // The tutorial panel hands over a ready-made prompt.
+  useEffect(() => {
+    if (!tutorialPrefill) return;
+    setPrompt(tutorialPrefill);
+    setTutorialPrefill(null);
+    promptRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    promptRef.current?.focus();
+  }, [tutorialPrefill, setTutorialPrefill]);
 
   // L0 Draft Copilot: checks the draft against approved decisions and the project rule only,
   // never against other people's intents. Debounced; nothing is stored.
@@ -159,7 +173,7 @@ export default function PromptsView() {
                 </p>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {SAMPLE_PROMPTS.map((sp) => (
+                {!inTutorial && SAMPLE_PROMPTS.map((sp) => (
                   <button
                     key={sp.label}
                     type="button"
@@ -195,6 +209,7 @@ export default function PromptsView() {
                 </select>
               </div>
               <textarea
+                ref={promptRef}
                 className="cc-textarea"
                 rows={3}
                 required

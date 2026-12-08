@@ -147,6 +147,10 @@ def precheck_draft(
         [{"decision_code": d.decision_code, "behavior": d.final_agreed_behavior} for d in decisions],
         ps.project_rule or "",
     )
+    if hints:
+        from app.services.tutorial import note_l0_hints
+
+        note_l0_hints(db, project_id, current_user, hints)
     return {"stage": "L0", "agent": "draft-copilot", "hints": hints, "checked": {"decisions": len(decisions), "project_rule": bool(ps.project_rule)}}
 
 

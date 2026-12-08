@@ -21,6 +21,7 @@ import { AuthGate } from "@/components/AuthGate";
 import { AppShell, openNewProjectDialog, ProjectAvatar, ProjectSummary } from "@/components/AppShell";
 import { describeRepo } from "@/components/RepoConnectForm";
 import { StatusBadge } from "@/components/StatusBadge";
+import { TutorialStartCard } from "@/components/TutorialPanel";
 import { apiFetch } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
 
@@ -81,6 +82,7 @@ export default function OverviewPage() {
           <EmptyProjects />
         ) : (
           <div className="space-y-6">
+            <TutorialStartCard />
             {/* Project hero */}
             <section className="cc-card overflow-hidden">
               <div className="p-5 md:p-6 flex flex-wrap items-start justify-between gap-4 bg-gradient-to-br from-blue-500/10 via-transparent to-violet-500/10">
@@ -364,22 +366,25 @@ function agentDot(status: string | undefined) {
 
 function EmptyProjects() {
   return (
-    <div className="cc-card p-10 md:p-16 flex flex-col items-center text-center gap-3">
-      <span className="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-600 dark:text-blue-400 inline-flex items-center justify-center">
-        <GitBranch className="w-6 h-6" />
-      </span>
-      <h1 className="text-lg font-bold">Create your first project</h1>
-      <p className="text-sm text-[var(--text-muted)] max-w-md">
-        A project ties your team&rsquo;s prompts, decisions and the repository the Central Coding Agent writes to.
-      </p>
-      <button
-        type="button"
-        onClick={openNewProjectDialog}
-        className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold"
-      >
-        <Plus className="w-4 h-4" />
-        New project
-      </button>
+    <div className="space-y-6">
+      <TutorialStartCard />
+      <div className="cc-card p-10 md:p-16 flex flex-col items-center text-center gap-3">
+        <span className="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-600 dark:text-blue-400 inline-flex items-center justify-center">
+          <GitBranch className="w-6 h-6" />
+        </span>
+        <h1 className="text-lg font-bold">Create your first project</h1>
+        <p className="text-sm text-[var(--text-muted)] max-w-md">
+          A project ties your team&rsquo;s prompts, decisions and the repository the Central Coding Agent writes to.
+        </p>
+        <button
+          type="button"
+          onClick={openNewProjectDialog}
+          className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold"
+        >
+          <Plus className="w-4 h-4" />
+          New project
+        </button>
+      </div>
     </div>
   );
 }

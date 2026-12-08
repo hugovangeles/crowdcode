@@ -14,18 +14,43 @@
 
 ## 目錄
 
+- [五分鐘上手](#五分鐘上手)
 - [功能總覽](#功能總覽)
 - [系統架構](#系統架構)
-- [快速開始（本機開發）](#快速開始本機開發)
+- [安裝與啟動（本機開發）](#安裝與啟動本機開發)
+- [第一次使用](#第一次使用)
 - [使用 Docker Compose](#使用-docker-compose)
 - [環境變數](#環境變數)
-- [示範帳號與示範流程](#示範帳號與示範流程)
+- [示範帳號與示範情境](#示範帳號與示範情境)
 - [執行測試](#執行測試)
 - [專案結構](#專案結構)
 - [外部整合與所需憑證](#外部整合與所需憑證)
 - [安全性](#安全性)
 - [目前狀態與已知限制](#目前狀態與已知限制)
 - [相關文件](#相關文件)
+
+## 五分鐘上手
+
+需要 Python 3.12+、Node.js 20+、Git。開兩個終端機：
+
+```bash
+# 終端機 1：後端（第一次會建立資料庫與示範帳號）
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/alembic upgrade head
+.venv/bin/python -m app.seed
+.venv/bin/uvicorn app.main:app --reload --port 8000
+```
+
+```bash
+# 終端機 2：前端
+cd frontend
+npm install
+npm run dev
+```
+
+打開 http://localhost:3000 ，在登入頁的快速登入按 **Ben Chen**，然後在 Overview 頁按 **Start tutorial**。不需要任何 API key。
 
 ---
 
@@ -37,7 +62,7 @@
 | **Intent Gateway** | 以自然語言提交需求，可附標題、商業理由、預期結果、影響模組、優先度、期限、驗收條件與討論脈絡。AI 會分類（New Feature、Bug Fix、Performance Optimization、Architecture Change…共 12 類）並轉為結構化意圖；修改與澄清會保留完整版本歷史。 |
 | **意圖生命週期** | Draft → Submitted → Analyzing → Ready / Conflict Detected → Discussion → Approved / Rejected → Queued → Implementing → Validating → Completed / Failed |
 | **語意衝突偵測** | 新意圖會與專案狀態、進行中的意圖比對，判斷為衝突、重複、相容或資訊不足。衝突附信心分數、證據、推理摘要與缺漏資訊；資訊不足時會要求澄清而不是直接擋下。多個相關意圖會歸入同一個衝突案件，並避免重複通知。 |
-| **Conflict Center** | 依嚴重度（Critical / High / Medium / Low / Informational）列出所有未解衝突，呈現雙方（或多方）原始 prompt、AI 說明、可能後果、建議解法與處理進度。 |
+| **Conflicts** | 依嚴重度（Critical / High / Medium / Low / Informational）列出所有未解衝突，呈現雙方（或多方）原始 prompt、AI 說明、可能後果、建議解法與處理進度。 |
 | **AI 協調者與討論室** | 偵測到衝突時自動建立討論室並邀請相關貢獻者與決策者。AI 會說明真正的分歧、區分事實與偏好、列出隱含假設、提出至少兩到四個替代方案與取捨，並推薦其中一個；可摘要討論、提出待解問題、在需要時建議開會（議程、與會者、時長）。支援回覆、@提及與通知。 |
 | **共識與決策** | 提案有明確狀態（Draft、Proposed、Awaiting Approval、Approved、Rejected、Superseded、Deferred…）。核准規則可依專案設定：必要角色、所有衝突關係人都要同意、最低核准數、安全相關變更需額外角色。每一票都記錄投票者身分與提案版本。核准後產生不可變的 Decision Record；決策變更會建立新版本並保留舊版。 |
 | **專案狀態（Project State）** | 版本化的四層狀態：Proposed、Approved Target、Implemented、Validated。只有通過驗證並合併後才會更新 Validated State。可查看歷史版本並比較差異，追溯是誰、為何、哪個任務、哪個 commit 造成變更。 |
@@ -63,25 +88,25 @@
 
 詳細設計見 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
-## 快速開始（本機開發）
+## 安裝與啟動（本機開發）
 
-需求：Python 3.12+、Node.js 20+、Git。
+需求：Python 3.12+、Node.js 20+、Git。Windows 請把下面的 `.venv/bin/` 換成 `.venv\Scripts\`。
 
-### 1. 後端
+### 1. 後端（FastAPI，port 8000）
 
 ```bash
 cd backend
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/alembic upgrade head        # 建立資料表（預設 SQLite：data/crowdcode.db）
-.venv/bin/python -m app.seed          # 建立示範組織、專案與帳號
+.venv/bin/alembic upgrade head        # 建立或升級資料表（預設 SQLite：data/crowdcode.db）
+.venv/bin/python -m app.seed          # 建立示範組織、專案與帳號（可重複執行，不會重複建立）
 .venv/bin/uvicorn app.main:app --reload --port 8000
 ```
 
 - API 文件（Swagger）：http://127.0.0.1:8000/docs
-- 健康檢查：http://127.0.0.1:8000/health
+- 健康檢查：http://127.0.0.1:8000/health ，`execution_worker.running` 應為 `true`（背景 worker 負責執行 Coding Agent 任務）
 
-### 2. 前端
+### 2. 前端（Next.js，port 3000）
 
 ```bash
 cd frontend
@@ -89,7 +114,7 @@ npm install
 npm run dev
 ```
 
-開啟 http://localhost:3000 ，登入頁有示範帳號的快速登入按鈕。
+開啟 http://localhost:3000 。
 
 ### 3.（選用）設定環境變數
 
@@ -97,7 +122,51 @@ npm run dev
 cp .env.example .env
 ```
 
-不設定任何金鑰也能完整跑完示範流程，AI 會使用離線的 `local_dev` 分析器。要接真正的 LLM，見[外部整合與所需憑證](#外部整合與所需憑證)。
+不設定任何金鑰也能完整跑完示範與教學，AI 會使用離線的 `local_dev` 分析器。要接真正的 LLM，見[外部整合與所需憑證](#外部整合與所需憑證)。
+
+### 更新程式碼之後
+
+拉了新版本後，記得再跑一次 `.venv/bin/alembic upgrade head`（資料表可能有新欄位）與 `npm install`，再重啟前後端。
+
+## 第一次使用
+
+### 1. 登入
+
+登入頁的「Demo Team Quick Sign-In」可以一鍵登入示範帳號（密碼都是 `crowdcode-demo-password`），也可以自己註冊帳號；註冊時會自動建立你的個人組織。登入後，側邊欄底部的 **Switch Demo Persona** 可以隨時切換 Ben、Jimmy、Bear、Olivia 的身分。
+
+### 2. 走一次互動教學（推薦）
+
+在 **Overview** 頁按 **Start tutorial**。系統會建立一個沙盒專案「Tutorial: HTML Landing Page」，裡面有一個小網站（`index.html`、`style.css`、`app.js`）和一條專案規則。畫面右側會出現教學面板：
+
+- **你**是專案負責人；**Jimmy、Bear、Olivia 由系統扮演**，會自己送需求、投票、review PR，並在面板裡回應你的每個動作。
+- 每一步都會告訴你去哪一頁、做什麼。要輸入的 prompt 已經寫好，按「Fill the prompt box」就會放進 Prompts 頁的輸入框。
+- 你會依序看到 CrowdCode 在 **L0**（打字時）、**L1**（送出時的語意衝突）、**L2**（程式足跡重疊）、**L5**（合併時的 git 衝突）攔下問題，最後到 Analytics 對帳。
+- 卡住或只想看流程時，按「Do it for me」由系統代做。面板可以縮小，換頁也會跟著你；按「End tutorial」關閉，Overview 頁可以重新開始。
+- 教學專案固定使用離線規則，所以有沒有設定 LLM key 結果都一樣。
+
+教學必須用 `ben` 或你自己註冊的帳號開始（Jimmy、Bear、Olivia 是被扮演的隊友）。想自己操作每一步、或用你本機的 repo 驗證，請照 [docs/tutorial-html-landing-page.md](docs/tutorial-html-landing-page.md) 手動跑同一個情境。
+
+### 3. 建立你自己的專案
+
+1. 左上角的專案切換器選 **New project**，填名稱與組織。
+2. 第二步連接 repository，有三種選擇：
+   - **Managed by CrowdCode**：由 CrowdCode 建立一個本機 Git repo（適合試用）。
+   - **Local folder**：使用後端那台電腦上已存在的 Git repo，填絕對路徑與分支。資料夾必須是乾淨的（沒有未 commit 的變更）。
+   - **GitHub** / **Other git remote**：填 repo 與 token，任務分支會推上遠端；GitHub 上會開真正的 PR 並讀取 CI 結果。
+3. 到 **Team** 邀請成員並設定角色，到 **Settings** 設定專案規則（L0 會拿它檢查草稿）、衝突敏感度與執行模式。
+4. 之後的日常流程：**Prompts** 送需求 → **Conflicts** 討論與投票 → **History → Decisions** 交給 Coding Agent → **Execution** 看進度、review 並合併 PR。
+
+### 側邊欄導覽
+
+| 區塊 | 頁面 | 用途 |
+|---|---|---|
+| | **Overview** | 專案現況、待處理的 prompt 與衝突、Coding Agent 健康狀態；互動教學入口 |
+| Collaborate & Develop | **Prompts** | 送出需求（L0 草稿檢查、L2 足跡）、所有 intent 與直接核准 |
+| | **Conflicts** | 所有衝突；點進去是 AI 分析、討論室與方案投票 |
+| Delivery | **Execution** | Tasks（執行佇列與進度）、Pull requests & merge（審核與合併閘門） |
+| | **Code** | 瀏覽 repo 檔案、分支與 commit |
+| | **History** | Decisions（決策紀錄與派工）、Project state、Analytics、Audit log |
+| Admin | **Team** / **AI agents** / **Integrations** / **Settings** | 成員與角色、Agent 與 LLM 設定、外部金鑰、專案規則與執行模式 |
 
 ## 使用 Docker Compose
 
@@ -133,7 +202,7 @@ docker compose up --build
 
 LLM 金鑰也可以在 UI 的 **Integrations** 頁面以專案為單位設定，存入資料庫前會加密，畫面上只顯示遮罩後的值。
 
-## 示範帳號與示範流程
+## 示範帳號與示範情境
 
 `python -m app.seed` 會建立組織 **CrowdCode Labs** 與專案 **ML Inference Platform**。所有帳號密碼皆為 `crowdcode-demo-password`。
 
@@ -144,9 +213,15 @@ LLM 金鑰也可以在 UI 的 **Integrations** 頁面以專案為單位設定，
 | `bear` | Bear Wang | Developer | Product Owner、Developer |
 | `observer` | Olivia Guest | Observer | Observer（唯讀） |
 
-### 主要示範情境：預測結果的持久化 vs. 延遲
+### 情境一：多人改同一個 HTML 頁面（互動教學）
 
-1. 以 **Ben** 登入，到 **Intent Inbox** 提交：
+見[第一次使用](#第一次使用)的互動教學，或照 [docs/tutorial-html-landing-page.md](docs/tutorial-html-landing-page.md) 手動操作。
+
+### 情境二：預測結果的持久化 vs. 延遲（ML Inference Platform 專案）
+
+Prompts 頁上方的「Fill」按鈕可以直接填入下面三句。
+
+1. 以 **Ben** 登入，到 **Prompts** 提交：
    「All prediction results must be persisted in the database before the API returns success.」
 2. 以 **Jimmy** 登入提交：
    「The prediction API must not wait for database writes because low latency is essential.」
@@ -154,11 +229,11 @@ LLM 金鑰也可以在 UI 的 **Integrations** 頁面以專案為單位設定，
 3. 以 **Bear** 登入提交：
    「Every successful API response must guarantee that prediction records are safely persisted.」
    → 被歸入同一個衝突案件，而不是另開一個。
-4. 到 **Conflict Center** / **Discussion Rooms** 查看 AI 的分析：同步寫入、非同步最終一致、耐久佇列（Durable Queue）、混合式四個方案與取捨，AI 推薦方案 C。
+4. 到 **Conflicts** 打開衝突，查看 AI 的分析與討論室：同步寫入、非同步最終一致、耐久佇列（Durable Queue）、混合式四個方案與取捨，AI 推薦方案 C。
 5. Ben、Jimmy、Bear 各自在提案上投票核准 → 產生 Decision Record（DEC-001），Approved Target State 更新。
-6. 在 **Decision History** 把 DEC-001 送進佇列 → 背景 worker 自動接手，中央 Coding Agent 在獨立 worktree 實作、更新測試、實際跑 `pytest`、AI 審查、開 PR。**Execution Queue** 會即時顯示進度。
-7. 到 **Code & Repository** 檢視 diff、測試結果與 AI 審查意見，人工核准後執行合併閘門（會先整合最新 `main` 並重跑驗證）。
-8. **Project State** 的 Validated State 更新；所有人收到完成通知；**Audit Logs** 可追溯完整過程。
+6. 在 **History → Decisions** 把 DEC-001 交給 Coding Agent → 背景 worker 自動接手，中央 Coding Agent 在獨立 worktree 實作、更新測試、實際跑 `pytest`、AI 審查、開 PR。**Execution → Tasks** 會即時顯示進度。
+7. 到 **Execution → Pull requests & merge** 檢視測試結果與 AI 審查意見（diff 在 **Code** 頁），人工核准後執行合併閘門（會先整合最新 `main` 並重跑驗證）。
+8. **History → Project state** 的 Validated State 更新；所有人收到完成通知；**History → Audit log** 可追溯完整過程。
 
 這整段流程也由自動化端對端測試 `test_e2e_ben_jimmy_bear_workflow` 覆蓋。
 
@@ -178,7 +253,7 @@ npm run build
 
 測試會在暫存目錄建立獨立的 SQLite 資料庫與 Git repository，不會動到 `data/` 裡的資料。
 
-目前共 27 個測試，涵蓋：主要 Ben / Jimmy / Bear 流程、相容意圖、重複意圖、資訊不足的意圖與澄清、低信心衝突只要求澄清不擋人、一般性語意矛盾偵測、被否決的提案、並發核准只產生一筆 Decision、驗證失敗阻擋合併、失敗後重試、Agent 當機標記失敗、外部 Coding Agent CLI 實際執行（以假 CLI 驗證，且確認環境變數不外洩）、CLI 失敗與不可用的回報、合併前重新整合並重跑驗證、Git 合併衝突安全停止、被取代的決策無法合併、Git 遠端（clone、推分支、推 main）、背景 worker 重啟後復原、嚴格循序模式、取消的任務不能執行、受控平行 worktree 執行、LLM 結構化輸出驗證與重試、供應商失敗的回報、通知偏好、AI 用量統計、Webhook 簽章驗證與去重、WebSocket 事件、並發提交意圖。
+目前共 40 個測試，涵蓋：互動教學端對端（模擬隊友走完 L0 → L5）、主要 Ben / Jimmy / Bear 流程、相容意圖、重複意圖、資訊不足的意圖與澄清、低信心衝突只要求澄清不擋人、一般性語意矛盾偵測、被否決的提案、並發核准只產生一筆 Decision、驗證失敗阻擋合併、失敗後重試、Agent 當機標記失敗、外部 Coding Agent CLI 實際執行（以假 CLI 驗證，且確認環境變數不外洩）、CLI 失敗與不可用的回報、合併前重新整合並重跑驗證、Git 合併衝突安全停止、被取代的決策無法合併、Git 遠端（clone、推分支、推 main）、背景 worker 重啟後復原、嚴格循序模式、取消的任務不能執行、受控平行 worktree 執行、LLM 結構化輸出驗證與重試、供應商失敗的回報、通知偏好、AI 用量統計、Webhook 簽章驗證與去重、WebSocket 事件、並發提交意圖。
 
 ## 專案結構
 
@@ -192,16 +267,17 @@ crowdcode/
 │   │   ├── core/            # 設定、資料庫、安全、log、速率限制
 │   │   ├── git_vcs/         # Git 操作：分支、worktree、提交、合併閘門、GitHub
 │   │   ├── models/          # SQLAlchemy 資料模型
-│   │   ├── services/        # 意圖引擎、共識、專案狀態、執行引擎、通知、即時推送、稽核
+│   │   ├── services/        # 意圖引擎、共識、專案狀態、執行引擎、通知、即時推送、稽核、互動教學（tutorial.py）
 │   │   ├── main.py          # FastAPI 入口與 WebSocket
 │   │   └── seed.py          # 示範資料
 │   ├── alembic/             # 資料庫 migration
 │   └── tests/
 ├── frontend/
 │   └── src/
-│       ├── app/             # 15 個主要頁面（Dashboard、Intents、Conflicts、Discussions…）
-│       ├── components/      # AppShell、AuthGate、StatusBadge、ModalDialog…
+│       ├── app/             # 頁面（Overview、Prompts、Conflicts、Execution、Code、History、Admin…）
+│       ├── components/      # AppShell、TutorialPanel（互動教學）、AuthGate、StatusBadge…
 │       └── lib/             # API client、Zustand store
+├── docs/                    # 教學與實測腳本
 ├── data/                    # 本機執行資料（SQLite、受管 repo、worktree；不進版控）
 ├── docker-compose.yml
 └── .env.example
@@ -245,6 +321,7 @@ CrowdCode 不會假裝整合已連線：沒有憑證時，UI 會明確顯示 **N
 
 ## 相關文件
 
+- [docs/tutorial-html-landing-page.md](docs/tutorial-html-landing-page.md)：實測腳本，多人共同開發一個 HTML 頁面（L0 / L1 / L2 / L5），互動教學的手動版
 - [ARCHITECTURE.md](ARCHITECTURE.md)：系統架構與 AI 編排設計
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md)：開發階段與架構決策紀錄（ADR）
 - [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md)：資料表設計與 ERD

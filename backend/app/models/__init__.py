@@ -23,6 +23,7 @@ from app.models.intent import Intent, IntentDependency, IntentFootprint, IntentI
 from app.models.platform import AIUsageRecord, AuditLog, IntegrationConfig, Notification, WebhookEvent
 from app.models.repository import Repository, RepositoryConnection
 from app.models.state import ProjectState, ProjectStateVersion
+from app.models.tutorial import TutorialSession
 
 __all__ = [
     "AIUsageRecord",
@@ -60,6 +61,7 @@ __all__ = [
     "Repository",
     "RepositoryConnection",
     "ResolutionProposal",
+    "TutorialSession",
     "User",
     "ValidationResult",
     "ValidationRun",

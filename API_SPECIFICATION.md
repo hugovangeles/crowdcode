@@ -81,3 +81,14 @@ Base URL: `/api/v1` (OpenAPI interactive docs available at `/docs` and `/redoc`)
 - `GET /api/v1/projects/{id}/integrations` / `POST /api/v1/projects/{id}/integrations` — Configure LLM & GitHub providers (encrypted at rest, secrets masked on read).
 - `POST /api/v1/webhooks/github/{project_id}` — HMAC-SHA256 verified, idempotent GitHub webhook receiver.
 - `WS /ws/projects/{project_id}?token=...` — Real-time collaboration event stream.
+
+## Tutorial（互動教學）
+
+| Method | Path | 說明 |
+|---|---|---|
+| POST | `/api/v1/tutorials` | 建立沙盒專案（含 index.html / style.css / app.js 的 Git repo、專案規則、Jimmy / Bear / Olivia 成員）並開始教學。示範隊友帳號本身不能開始教學（400）。 |
+| GET | `/api/v1/tutorials/current` | 目前使用者最新的教學（或 `null`）。每次讀取都會檢查目前步驟是否完成，讓模擬隊友行動並前進。 |
+| POST | `/api/v1/tutorials/{id}/actions` | `{"action": "next"}` 繼續觀察類步驟；`{"action": "auto"}` 由系統代做目前步驟。 |
+| POST | `/api/v1/tutorials/{id}/dismiss` | 結束教學（沙盒專案保留）。 |
+
+回應包含 `step`（標題、說明、要填入的英文 prompt、前往的頁面、等待狀態）與 `messages`（隊友與系統的回饋）。

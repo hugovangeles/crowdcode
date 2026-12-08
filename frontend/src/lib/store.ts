@@ -18,6 +18,14 @@ interface AppState {
   activeProjectId: string | null;
   theme: "system" | "light" | "dark";
   wsEvents: Array<{ event: string; payload: Record<string, unknown>; timestamp: string }>;
+  /** Text the tutorial panel asks the Prompts page to put into its input box. */
+  tutorialPrefill: string | null;
+  /** Project of the learner's running tutorial, if any. */
+  tutorialProjectId: string | null;
+  tutorialMinimized: boolean;
+  setTutorialPrefill: (text: string | null) => void;
+  setTutorialProjectId: (id: string | null) => void;
+  setTutorialMinimized: (v: boolean) => void;
   setAuth: (token: string, user: AuthUser) => void;
   logout: () => void;
   setActiveOrgId: (id: string | null) => void;
@@ -35,6 +43,12 @@ export const useAppStore = create<AppState>()(
       activeProjectId: null,
       theme: "system",
       wsEvents: [],
+      tutorialPrefill: null,
+      tutorialProjectId: null,
+      tutorialMinimized: false,
+      setTutorialPrefill: (tutorialPrefill) => set({ tutorialPrefill }),
+      setTutorialProjectId: (tutorialProjectId) => set({ tutorialProjectId }),
+      setTutorialMinimized: (tutorialMinimized) => set({ tutorialMinimized }),
       setAuth: (token, user) => set({ token, user }),
       logout: () => set({ token: null, user: null, activeProjectId: null }),
       setActiveOrgId: (activeOrgId) => set({ activeOrgId }),
@@ -51,6 +65,7 @@ export const useAppStore = create<AppState>()(
         activeOrgId: state.activeOrgId,
         activeProjectId: state.activeProjectId,
         theme: state.theme,
+        tutorialMinimized: state.tutorialMinimized,
       }),
     }
   )

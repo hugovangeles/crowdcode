@@ -17,6 +17,7 @@ from app.api.routes import (
     orgs_projects,
     platform,
     project_state,
+    tutorial,
 )
 from app.core.config import get_settings
 from app.core.logging import configure_logging
@@ -65,6 +66,7 @@ app.include_router(execution.router, prefix=prefix)
 app.include_router(git_prs.router, prefix=prefix)
 app.include_router(platform.router, prefix=prefix)
 app.include_router(agent_platform.router, prefix=prefix)
+app.include_router(tutorial.router, prefix=prefix)
 
 
 @app.get("/health")

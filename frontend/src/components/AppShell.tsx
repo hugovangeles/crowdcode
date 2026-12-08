@@ -29,6 +29,7 @@ import {
 import { apiFetch, WS_BASE } from "@/lib/api";
 import { AuthUser, useAppStore } from "@/lib/store";
 import { NewProjectWizard } from "@/components/NewProjectWizard";
+import { TutorialPanel } from "@/components/TutorialPanel";
 
 const NAV_SECTIONS: Array<{ title: string | null; items: Array<{ href: string; label: string; icon: typeof Bell }> }> = [
   { title: null, items: [{ href: "/", label: "Overview", icon: LayoutDashboard }] },
@@ -95,7 +96,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     theme,
     setTheme,
     pushWsEvent,
+    tutorialProjectId,
+    tutorialMinimized,
   } = useAppStore();
+  // The tutorial panel is fixed to the right edge: keep page content clear of it on wide screens.
+  const tutorialDocked = !!tutorialProjectId && !tutorialMinimized;
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [switchingUser, setSwitchingUser] = useState(false);
@@ -139,10 +144,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   });
 
   useEffect(() => {
-    if (projectsQuery.data?.length && !activeProjectId) {
+    const list = projectsQuery.data;
+    if (projectsQuery.isFetching) return;
+    if (list?.length && (!activeProjectId || !list.some((p) => p.id === activeProjectId))) {
       setActiveProjectId(projectsQuery.data[0].id);
     }
-  }, [projectsQuery.data, activeProjectId, setActiveProjectId]);
+  }, [projectsQuery.data, projectsQuery.isFetching, activeProjectId, setActiveProjectId]);
 
   // Real-time WebSocket connection for active project
   useEffect(() => {
@@ -291,7 +298,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className={`flex-1 flex flex-col min-w-0 ${tutorialDocked ? "lg:pr-[424px]" : ""}`}>
         <header className="h-14 px-4 md:px-6 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -382,6 +389,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setMobileOpen(false)} aria-hidden />
       )}
       <NewProjectWizard open={wizardOpen} onClose={() => setWizardOpen(false)} />
+      <TutorialPanel />
     </div>
   );
 }
