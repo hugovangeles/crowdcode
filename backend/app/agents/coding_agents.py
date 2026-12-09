@@ -12,7 +12,9 @@ Contract for every adapter:
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -170,7 +172,7 @@ class LocalWorkspaceAgent(CodingAgentAdapter):
     """
 
     agent_id = "local_workspace_agent"
-    display_name = "CrowdCode Central Workspace Agent"
+    display_name = "CrowdCode built-in agent (fallback)"
 
     def health_check(self, integration_configs: list[Any] | None = None) -> AgentCapabilityReport:
         return AgentCapabilityReport(
@@ -413,7 +415,7 @@ def test_simulated_regression_failure(tmp_path):
 
 
 class ExternalCLIAgentAdapter(CodingAgentAdapter):
-    """Runs a real coding-agent CLI (Claude Code, Codex, Gemini CLI) inside the task worktree.
+    """Runs a real coding-agent CLI (today only opencode) inside the task worktree.
 
     The CLI gets the decision and plan as its prompt, the worktree as its working directory,
     a scrubbed environment containing only its own API key, and a hard timeout. Its edits are
@@ -460,6 +462,9 @@ class ExternalCLIAgentAdapter(CodingAgentAdapter):
                 template = (cfg.config_public or {}).get("command_template") or template
         return shlex.split(template)
 
+    def _subprocess_env(self, key: str, integration_configs: list[Any] | None = None) -> dict[str, str]:
+        return _sandbox_env({self.key_env: key} if key else {})
+
     def health_check(self, integration_configs: list[Any] | None = None) -> AgentCapabilityReport:
         binary = shutil.which(self.binary_name)
         requirements = [f"`{self.binary_name}` CLI installed on the backend host", f"{self.key_env} (or a stored key)"]
@@ -505,13 +510,14 @@ class ExternalCLIAgentAdapter(CodingAgentAdapter):
             f"Plan: {plan.get('steps')}\nFiles: {plan.get('affected_files')}\n"
         )
         argv = [prompt if part == "{prompt}" else part for part in self._command(integration_configs)]
-        env = {self.key_env: key} if (key := self._api_key(integration_configs)) else {}
+        key = self._api_key(integration_configs)
+        env = self._subprocess_env(key, integration_configs)
         t0 = time.monotonic()
         try:
             proc = subprocess.run(
                 argv,
                 cwd=str(workspace_path),
-                env=_sandbox_env(env),
+                env=env,
                 capture_output=True,
                 text=True,
                 timeout=get_settings().agent_timeout_seconds,
@@ -525,6 +531,8 @@ class ExternalCLIAgentAdapter(CodingAgentAdapter):
         output = (proc.stdout + "\n" + proc.stderr).strip()
         if key:
             output = output.replace(key, "***")
+        for secret in (v for k, v in env.items() if len(v) >= 8 and k.endswith(("KEY", "TOKEN", "SECRET"))):
+            output = output.replace(secret, "***")
         if proc.returncode != 0:
             raise AgentExecutionError(f"{self.display_name} exited with code {proc.returncode}: {output[-800:]}")
         return AgentRunReport(
@@ -535,35 +543,175 @@ class ExternalCLIAgentAdapter(CodingAgentAdapter):
         )
 
 
+class SessionPatchAgent(CodingAgentAdapter):
+    """Applies the change a person built with the build agent in an agent session.
+
+    The session already produced (and the person reviewed) the code, so this adapter does not generate anything: it
+    applies the session's diff onto a fresh branch off the protected branch. Validation, AI review, the PR and the
+    merge gate then run exactly as for any other task.
+    """
+
+    agent_id = "agent_session"
+    display_name = "Agent session hand-off"
+
+    def health_check(self, integration_configs: list[Any] | None = None) -> AgentCapabilityReport:
+        return AgentCapabilityReport(
+            id=self.agent_id,
+            display_name=self.display_name,
+            status="available",
+            capabilities=["applies_reviewed_session_changes", "diff_generation"],
+            reason="Selected automatically when an approved decision comes from an agent session that was handed off.",
+        )
+
+    def _session(self, decision: dict[str, Any]):
+        from app.core.database import SessionLocal
+        from app.services.agent_session import handed_off_session_for
+
+        db = SessionLocal()
+        try:
+            s = handed_off_session_for(db, decision.get("related_intent_ids") or [])
+            return (str(s.id), s.title, s.patch_text) if s else None
+        finally:
+            db.close()
+
+    def create_plan(self, decision, repo_files, preferred_provider="local_dev", integration_configs=None):
+        found = self._session(decision)
+        files = sorted(set(re.findall(r"^\+\+\+ b/(.+)$", found[2], re.M))) if found else []
+        return (
+            {
+                "summary": f"Apply the change built in agent session {found[0][:8]} (\"{found[1]}\")" if found else "No session change found",
+                "affected_files": files,
+                "existing_files_inspected": repo_files[:200],
+                "steps": ["Apply the session's reviewed diff on a fresh branch", "Run the validation suite"],
+                "validation_plan": ["pytest test suite", "Python AST syntax check", "Static security pattern scan"],
+                "planner": "agent-session",
+            },
+            None,
+            "",
+        )
+
+    def implement_in_workspace(self, workspace_path, decision, plan, preferred_provider="local_dev", integration_configs=None, simulate_failure=False):
+        t0 = time.monotonic()
+        found = self._session(decision)
+        if not found or not found[2].strip():
+            raise AgentExecutionError("No handed-off agent session with changes was found for this decision")
+        patch_file = workspace_path.parent / f".session-{found[0][:8]}.patch"
+        patch_file.write_text(found[2], encoding="utf-8")
+        try:
+            for args in (["apply", "--3way", "--whitespace=nowarn"], ["apply", "--whitespace=nowarn"]):
+                proc = subprocess.run(["git", *args, str(patch_file)], cwd=str(workspace_path), capture_output=True, text=True, check=False, env=_sandbox_env())
+                if proc.returncode == 0:
+                    break
+            else:
+                raise AgentExecutionError(
+                    "The session's change no longer applies to the protected branch (someone changed the same lines). "
+                    f"Open the session, press 'Sync with main', resolve, and hand off again. git: {proc.stderr.strip()[:300]}"
+                )
+        finally:
+            patch_file.unlink(missing_ok=True)
+        return AgentRunReport(
+            summary=f"Applied the change from agent session {found[0][:8]}",
+            model="agent-session-handoff",
+            duration_ms=int((time.monotonic() - t0) * 1000),
+        )
+
+# Variables opencode needs to find its config, reach a company gateway through a proxy and trust its CA.
+_OPENCODE_PASSTHROUGH = (
+    "USER", "LOGNAME", "SHELL", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+    "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
+)
+_ENV_REF = re.compile(r"\{env:([^}]+)\}")
+
+
+class OpencodeCLIAgentAdapter(ExternalCLIAgentAdapter):
+    """opencode as the coding agent. It reads its own layered config (company well-known, user, project, IT),
+    so CrowdCode only has to hand it the environment variables that config refers to, e.g. OPENAI_API_KEY for a
+    gateway provider declared as ``apiKey: {env:OPENAI_API_KEY}``. Nothing else from the backend's env leaks in.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "opencode",
+            "CrowdCode Agent",
+            "opencode",
+            "opencode_command",
+            "",
+            "opencode",
+            "Run scripts/setup.sh to install CrowdCode's coding engine.",
+        )
+
+    @staticmethod
+    def _config() -> Any:
+        from app.agent_platform.opencode_config import load_layered_config
+
+        return load_layered_config(None)
+
+    @staticmethod
+    def _needed_env(cfg: Any) -> list[str]:
+        """Env names referenced by trusted (non-project) opencode config: {env:NAME} values and provider ``env`` lists."""
+        from app.agent_platform.opencode_config import providers_block
+
+        names: list[str] = []
+        for src in cfg.sources:
+            if src.tier == "project":
+                continue
+            for p in providers_block(src.data).values():
+                names += [str(v) for v in p.get("env") or []]
+                names += _ENV_REF.findall(json.dumps(p))
+        return list(dict.fromkeys(n.strip() for n in names if n.strip()))
+
+    def _api_key(self, integration_configs: list[Any] | None) -> str:
+        return ""
+
+    def health_check(self, integration_configs: list[Any] | None = None) -> AgentCapabilityReport:
+        from app.core.engine import engine_binary
+
+        binary = engine_binary()
+        requirements = ["CrowdCode engine installed (scripts/setup.sh)", "a model: a key in LLM Provision or opencode config"]
+        if not binary:
+            return AgentCapabilityReport(self.agent_id, self.display_name, "unavailable", ["documented_adapter_interface"],
+                                         f"The coding engine is not installed on this server. {self.doc_hint}", requirements)
+        from app.agent_platform.opencode_bridge import integration_model
+
+        cfg = self._config()
+        model = cfg.merged.get("model", "") or integration_model(integration_configs)
+        missing = [n for n in self._needed_env(cfg) if not (os.environ.get(n) or cfg.env.get(n))]
+        reason = "Coding engine ready." + (f" Model: {model}." if model else " No key in LLM Provision yet: a free starter model is used.")
+        if missing:
+            reason += f" Not set in the backend's environment: {', '.join(missing)} (the company gateway may refuse the agent)."
+        return AgentCapabilityReport(self.agent_id, self.display_name, "available",
+                                     ["repository_editing", "diff_generation (via git)", "conflict_guarded_edits", "company_opencode_config"],
+                                     reason, requirements)
+
+    def _subprocess_env(self, key: str, integration_configs: list[Any] | None = None) -> dict[str, str]:
+        from app.agent_platform.opencode_bridge import integration_env
+
+        env = {n: os.environ[n] for n in _OPENCODE_PASSTHROUGH if os.environ.get(n)}
+        env.update({k: v for k, v in os.environ.items() if k.startswith("OPENCODE_")})
+        env.update({n: os.environ[n] for n in self._needed_env(self._config()) if os.environ.get(n)})
+        env.update(integration_env(integration_configs))  # keys saved in Integrations, as opencode's provider env vars
+        return _sandbox_env(env)
+
+    def _command(self, integration_configs: list[Any] | None) -> list[str]:
+        """``opencode run`` with the model picked in Integrations when opencode config has no default of its own."""
+        from app.agent_platform.opencode_bridge import integration_model
+
+        argv = super()._command(integration_configs)
+        model = integration_model(integration_configs) if not self._config().merged.get("model") else ""
+        if model and "--model" not in argv and "-m" not in argv:
+            argv = [*argv[:2], "--model", model, *argv[2:]] if argv[:2] == ["opencode", "run"] else argv
+        if argv and argv[0] == "opencode":
+            from app.core.engine import engine_binary
+
+            argv = [engine_binary() or "opencode", *argv[1:]]  # the engine CrowdCode pinned, not whatever is on PATH
+        return argv
+
+
 ADAPTER_REGISTRY: dict[str, CodingAgentAdapter] = {
+    "agent_session": SessionPatchAgent(),
     "local_workspace_agent": LocalWorkspaceAgent(),
-    "claude_code": ExternalCLIAgentAdapter(
-        "claude_code",
-        "Anthropic Claude Code",
-        "claude",
-        "claude_code_command",
-        "ANTHROPIC_API_KEY",
-        "anthropic",
-        "Install Claude Code on the backend host and log in, or store an Anthropic key in Integrations.",
-    ),
-    "openai_codex": ExternalCLIAgentAdapter(
-        "openai_codex",
-        "OpenAI Codex CLI",
-        "codex",
-        "codex_command",
-        "OPENAI_API_KEY",
-        "openai",
-        "Install the Codex CLI on the backend host and store an OpenAI key in Integrations.",
-    ),
-    "gemini_cli": ExternalCLIAgentAdapter(
-        "gemini_cli",
-        "Google Gemini CLI",
-        "gemini",
-        "gemini_cli_command",
-        "GEMINI_API_KEY",
-        "gemini",
-        "Install the Gemini CLI on the backend host and store a Gemini key in Integrations.",
-    ),
+    "opencode": OpencodeCLIAgentAdapter(),
 }
 
 

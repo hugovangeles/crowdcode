@@ -12,16 +12,12 @@ export interface TabDef {
   render: () => React.ReactNode;
 }
 
-function Tabs({ title, subtitle, tabs }: { title: string; subtitle: string; tabs: TabDef[] }) {
+function Tabs({ tabs }: { tabs: TabDef[] }) {
   const params = useSearchParams();
   const pathname = usePathname();
   const current = tabs.find((t) => t.key === params.get("tab")) || tabs[0];
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-bold">{title}</h1>
-        <p className="text-sm text-[var(--text-muted)]">{subtitle}</p>
-      </div>
       <div role="tablist" className="flex gap-1 border-b border-[var(--border-subtle)] overflow-x-auto">
         {tabs.map((t) => (
           <Link
@@ -47,9 +43,9 @@ function Tabs({ title, subtitle, tabs }: { title: string; subtitle: string; tabs
 export function TabbedPage(props: { title: string; subtitle: string; tabs: TabDef[] }) {
   return (
     <AuthGate>
-      <AppShell>
+      <AppShell title={props.title} description={props.subtitle}>
         <Suspense fallback={null}>
-          <Tabs {...props} />
+          <Tabs tabs={props.tabs} />
         </Suspense>
       </AppShell>
     </AuthGate>

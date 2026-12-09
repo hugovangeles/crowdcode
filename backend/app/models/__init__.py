@@ -1,3 +1,4 @@
+from app.models.agent_session import AgentSession, SessionMessage, WorkClaim
 from app.models.conflict import (
     Conflict,
     ConflictAnalysis,
@@ -20,6 +21,7 @@ from app.models.execution import (
 )
 from app.models.identity import Organization, OrganizationMember, Project, ProjectMember, ProjectSettings, User
 from app.models.intent import Intent, IntentDependency, IntentFootprint, IntentImpact, IntentVersion
+from app.models.invite import ProjectInvite
 from app.models.platform import AIUsageRecord, AuditLog, IntegrationConfig, Notification, WebhookEvent
 from app.models.repository import Repository, RepositoryConnection
 from app.models.state import ProjectState, ProjectStateVersion
@@ -29,6 +31,7 @@ __all__ = [
     "AIUsageRecord",
     "AgentLog",
     "AgentRun",
+    "AgentSession",
     "AuditLog",
     "CodeChange",
     "Conflict",
@@ -52,6 +55,7 @@ __all__ = [
     "Organization",
     "OrganizationMember",
     "Project",
+    "ProjectInvite",
     "ProjectMember",
     "ProjectSettings",
     "ProjectState",
@@ -61,9 +65,11 @@ __all__ = [
     "Repository",
     "RepositoryConnection",
     "ResolutionProposal",
+    "SessionMessage",
     "TutorialSession",
     "User",
     "ValidationResult",
     "ValidationRun",
     "WebhookEvent",
+    "WorkClaim",
 ]

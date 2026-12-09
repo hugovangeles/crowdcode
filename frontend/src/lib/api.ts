@@ -10,10 +10,67 @@ export const WS_BASE =
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  /** Per-field messages from a validation error, keyed by the request field name. */
+  fieldErrors: Record<string, string>;
+  constructor(message: string, status: number, fieldErrors: Record<string, string> = {}) {
     super(message);
     this.status = status;
+    this.fieldErrors = fieldErrors;
   }
+}
+
+interface ValidationIssue {
+  type?: string;
+  loc?: Array<string | number>;
+  msg?: string;
+  ctx?: Record<string, unknown>;
+}
+
+function fieldLabel(field: string): string {
+  const words = field.replace(/_/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** Turns one FastAPI/pydantic validation issue into a sentence a person can act on. */
+function describeIssue(issue: ValidationIssue): string {
+  const ctx = issue.ctx || {};
+  switch (issue.type) {
+    case "missing":
+      return "is required";
+    case "string_too_short":
+      return Number(ctx.min_length) === 1
+        ? "cannot be empty"
+        : `must be at least ${ctx.min_length} characters (you entered fewer)`;
+    case "string_too_long":
+      return `must be at most ${ctx.max_length} characters`;
+    case "value_error":
+      if (String(issue.msg || "").includes("email")) return "is not a valid email address";
+      break;
+  }
+  return String(issue.msg || "is invalid").replace(/^Value error, /, "");
+}
+
+/** Reads an error body ({detail: string} or a 422 issue list) into a message plus per-field errors. */
+function parseErrorBody(data: unknown, status: number): { message: string; fieldErrors: Record<string, string> } {
+  const detail = (data as { detail?: unknown } | null)?.detail;
+  if (typeof detail === "string") return { message: detail, fieldErrors: {} };
+  if (Array.isArray(detail)) {
+    const fieldErrors: Record<string, string> = {};
+    const lines: string[] = [];
+    for (const raw of detail as ValidationIssue[]) {
+      const loc = (raw.loc || []).filter((p) => p !== "body");
+      const field = loc.length ? String(loc[loc.length - 1]) : "";
+      const text = describeIssue(raw);
+      if (field && !fieldErrors[field]) fieldErrors[field] = `${fieldLabel(field)} ${text}.`;
+      lines.push(field ? `${fieldLabel(field)} ${text}.` : `${text}.`);
+    }
+    return { message: lines.join(" ") || `Request failed (HTTP ${status})`, fieldErrors };
+  }
+  if (detail && typeof detail === "object") {
+    const msg = (detail as { message?: unknown }).message;
+    return { message: typeof msg === "string" ? msg : JSON.stringify(detail), fieldErrors: {} };
+  }
+  return { message: data ? JSON.stringify(data) : `Request failed (HTTP ${status})`, fieldErrors: {} };
 }
 
 export async function apiFetch<T = unknown>(
@@ -33,17 +90,18 @@ export async function apiFetch<T = unknown>(
     headers,
   });
   if (!resp.ok) {
-    let detail = `HTTP ${resp.status}`;
+    const text = await resp.text();
+    let parsed: { message: string; fieldErrors: Record<string, string> };
     try {
-      const data = await resp.json();
-      detail = data.detail || JSON.stringify(data);
+      parsed = parseErrorBody(JSON.parse(text), resp.status);
     } catch {
-      detail = await resp.text();
+      parsed = { message: text || `Request failed (HTTP ${resp.status})`, fieldErrors: {} };
     }
-    if (resp.status === 401) {
+    // A 401 on an authenticated call means the session expired; a failed sign-in has no token to drop.
+    if (resp.status === 401 && token) {
       useAppStore.getState().logout();
     }
-    throw new ApiError(detail, resp.status);
+    throw new ApiError(parsed.message, resp.status, parsed.fieldErrors);
   }
   return resp.json() as Promise<T>;
 }

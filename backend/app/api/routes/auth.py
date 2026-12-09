@@ -27,9 +27,16 @@ def register(
     db: Session = Depends(get_db),
     _: None = Depends(enforce_rate_limit),
 ):
-    existing = db.query(User).filter(or_(User.email == body.email.lower(), User.username == body.username.lower())).first()
-    if existing:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email or username already registered")
+    if db.query(User).filter(User.email == body.email.lower()).first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This email is already registered. Sign in instead, or use a different email.",
+        )
+    if db.query(User).filter(User.username == body.username.lower()).first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This username is already taken. Choose a different username.",
+        )
 
     palette = ["#2563eb", "#0d9488", "#d97706", "#7c3aed", "#dc2626", "#059669"]
     user = User(

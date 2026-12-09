@@ -252,3 +252,7 @@ data/*.db-shm
 
 # Local DB backups
 data/backups/
+data/cache/
+
+# CrowdCode coding engine (installed by scripts/setup.sh)
+.crowdcode/

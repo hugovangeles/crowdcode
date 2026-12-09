@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, CircleAlert, FolderGit2 } from "lucide-react";
+import { CheckCircle2, CircleAlert } from "lucide-react";
 import { AuthGate } from "@/components/AuthGate";
 import { AppShell, ProjectSummary } from "@/components/AppShell";
 import { describeRepo, RepoConnectForm } from "@/components/RepoConnectForm";
@@ -26,17 +26,8 @@ export default function RepositoryPage() {
 
   return (
     <AuthGate>
-      <AppShell>
+      <AppShell description="The repository the Central Coding Agent writes to, its files and its commit history.">
         <div className="space-y-6">
-          <div>
-            <h1 className="text-xl font-bold flex items-center gap-2">
-              <FolderGit2 className="w-5 h-5 text-blue-500" />
-              Code
-            </h1>
-            <p className="text-sm text-[var(--text-muted)]">
-              The repository the Central Coding Agent writes to, its files and its commit history.
-            </p>
-          </div>
 
           <div className="cc-card p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">

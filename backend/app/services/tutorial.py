@@ -1,7 +1,8 @@
 """Guided tutorial: a sandbox project where simulated teammates (Jimmy, Bear, Olivia) act alongside the learner.
 
 The walkthrough follows docs/tutorial-html-landing-page.md: several people change one HTML landing page and
-CrowdCode catches an L0 draft hint, an L1 semantic conflict, two L2 footprint overlaps and an L5 merge conflict.
+CrowdCode catches an L0 draft hint, an L1 semantic conflict, two L2 footprint overlaps, an L4 live edit overlap between
+two agent sessions and an L5 merge conflict.
 
 Everything runs on the offline `local_dev` rules, so the tutorial never needs an LLM key. The limits of those rules
 are handled here instead of being left to the learner:
@@ -57,6 +58,7 @@ PROMPTS = {
     "popup_not": "The newsletter popup must not open automatically when the page loads; show a subscribe button instead.",
     "search": "Add a search box to the site header next to the logo.",
     "olivia": "Make the hero headline bigger on the landing page.",
+    "live_edit": "Make the header text dark grey instead of black: in style.css replace `color: #111111` with `color: #333333`",
 }
 
 STEP_ORDER = [
@@ -67,6 +69,7 @@ STEP_ORDER = [
     "l1_conflict",
     "vote",
     "l2_header",
+    "l4_live",
     "approve_footer",
     "execute_footer",
     "merge_pr1",
@@ -215,6 +218,7 @@ def start_tutorial(db: Session, user: User) -> TutorialSession:
     ps = db.query(ProjectSettings).filter(ProjectSettings.project_id == project.id).first()
     ps.project_rule = PROJECT_RULE
     ps.preferred_llm_provider = "local_dev"  # deterministic: the tutorial must behave the same with or without keys
+    ps.preferred_coding_agent = "local_workspace_agent"  # likewise: never depends on opencode being installed
     ps.conflict_sensitivity = "balanced"
     ps.execution_mode = "strict_sequential"
 
@@ -729,6 +733,80 @@ def _l2_goto(ctx: _Ctx) -> tuple[str, str] | None:
     return (f"/conflicts/{c.id}", f"Open {c.conflict_code}") if c else ("/conflicts", "Open Conflicts")
 
 
+# --- step: l4 live edit (agent sessions) -------------------------------------
+
+
+def _l4_enter(ctx: _Ctx) -> None:
+    """Jimmy codes his header colours in an agent session: his edit to style.css becomes a live claim."""
+    from app.models.agent_session import AgentSession
+    from app.services.agent_session import add_message, create_session, run_tool
+    from app.services.claims import refresh_claims
+
+    header = ctx.intent("header")
+    s = create_session(ctx.db, ctx.project_id, ctx.mate("jimmy"), "Dark blue header with white title")
+    s.intent_id = header.id if header else None
+    add_message(ctx.db, s, "user", [{"type": "text", "text": PROMPTS["header"]}])
+    out = run_tool(ctx.db, s, "edit_file", {"path": "style.css", "old_string": "background: #ffffff", "new_string": "background: #0b1f44"})
+    refresh_claims(ctx.db, s)
+    ctx.set(jimmy_session=str(s.id), seen_sessions=[str(x.id) for x in ctx.db.query(AgentSession).filter(AgentSession.project_id == ctx.project_id).all()])
+    ctx.say(
+        "jimmy",
+        "I'm coding my header colours right now in an agent session (Prompts). My agent just changed "
+        f"line 1 of style.css ({'ok' if not out.get('is_error') else out.get('content')}). You can see it on the claim board on the right.",
+    )
+
+
+def _learner_live_sessions(ctx: _Ctx) -> list:
+    from app.models.agent_session import AgentSession
+
+    return (
+        ctx.db.query(AgentSession)
+        .filter(AgentSession.project_id == ctx.project_id, AgentSession.user_id == ctx.ts.user_id)
+        .all()
+    )
+
+
+def _l4_check(ctx: _Ctx) -> bool:
+    return any(any(a.get("kind") == "same_lines" for a in (s.alerts or [])) for s in _learner_live_sessions(ctx))
+
+
+def _l4_complete(ctx: _Ctx) -> None:
+    from app.models.agent_session import AgentSession
+    from app.services.agent_session import close_session
+
+    ctx.say(
+        "system",
+        "That red L4 alert came from Claim Guard while your agent was editing, not at merge time: two live sessions changed "
+        "the same line of style.css. Both of you got the alert at once, and the transcript tells the agent too.",
+        "success",
+    )
+    js = ctx.db.query(AgentSession).filter(AgentSession.id == uuid.UUID(ctx.get("jimmy_session"))).first() if ctx.get("jimmy_session") else None
+    if js:
+        close_session(ctx.db, js)
+    for s in _learner_live_sessions(ctx):
+        close_session(ctx.db, s)
+    ctx.say(
+        "jimmy",
+        "Saw it on my side too. Let's not race: I closed my session and you can close yours (I did it for both of us). "
+        "The header colours will go through the normal approve-and-execute path in a minute.",
+    )
+
+
+def _l4_auto(ctx: _Ctx) -> None:
+    from app.services.agent_session import add_message, create_session, run_tool
+    from app.services.claims import refresh_claims, refresh_related, update_alerts
+
+    s = create_session(ctx.db, ctx.project_id, ctx.me, "")
+    intent, _ = create_intent_record(ctx.db, project_id=ctx.project_id, contributor_id=ctx.ts.user_id, original_prompt=PROMPTS["live_edit"], priority="medium")
+    s.intent_id, s.title = intent.id, intent.title
+    add_message(ctx.db, s, "user", [{"type": "text", "text": PROMPTS["live_edit"]}])
+    run_tool(ctx.db, s, "edit_file", {"path": "style.css", "old_string": "color: #111111", "new_string": "color: #333333"})
+    refresh_claims(ctx.db, s)
+    update_alerts(ctx.db, s, "main")
+    refresh_related(ctx.db, ctx.project_id, {"style.css"}, s.id, "main")
+    ctx.db.flush()
+
+
 # --- step: approve footer -----------------------------------------------------
 
 
@@ -973,8 +1051,9 @@ def _analytics_body(ctx: _Ctx) -> str:
     return (
         "Open History → Analytics and look at \"conflicts by stage\". This tutorial project currently has "
         f"{counts}, shift-left ratio {ratio_txt}.\n\n"
-        "Expected: L1=1 (newsletter popup), L2=2 (footer, header), L5=1 (the hotfix git conflict), so 3 of 4 were "
-        "caught before any code was written. L0 only hints and stores nothing, so it stays 0; L3 and L4 have no detectors yet."
+        "Expected: L1=1 (newsletter popup), L2=2 (footer, header), L4=1 (your live session and Jimmy's on the same "
+        "line of style.css), L5=1 (the hotfix git conflict). So 3 of 5 were caught before any code was written, and 4 of 5 "
+        "before merge. L0 only hints and L3 (the live claim board) only warns, so neither stores a conflict case."
     )
 
 
@@ -987,8 +1066,8 @@ STEPS: dict[str, Step] = {
         lambda c: (
             "For the next 10 minutes you lead this landing page project (project admin + product owner). "
             "Jimmy, Bear and Olivia are simulated: they submit requests, vote and review PRs on their own, and react to what you do.\n\n"
-            "You'll see CrowdCode stop conflicts at four stages: L0 while typing, L1 on submit, L2 when code footprints "
-            "overlap, and L5 at merge. This project always uses the offline local rules, so no LLM key is needed."
+            "You'll see CrowdCode stop conflicts at five stages: L0 while typing, L1 on submit, L2 when code footprints "
+            "overlap, L4 while two agent sessions edit the same lines, and L5 at merge. This project always uses the offline local rules, so no LLM key is needed."
         ),
         kind="observe",
         goto=lambda c: ("/repository", "Browse the project code"),
@@ -998,7 +1077,8 @@ STEPS: dict[str, Step] = {
         "L0: a hint while you type",
         lambda c: (
             "Jimmy wants to load an image carousel library from a CDN. Press \"Fill the prompt box\" below to put his idea "
-            "on the Prompts page and wait a second: a yellow \"L0 check\" hint appears under the box. Just look at it, don't submit."
+            "into the message box on Prompts and wait a second: a yellow \"L0 check\" hint appears above "
+            "the box. Just look at it, don't send."
         ),
         stage="L0",
         prefill=PROMPTS["cdn"],
@@ -1012,8 +1092,9 @@ STEPS: dict[str, Step] = {
         "submit_footer",
         "Submit your first request",
         lambda c: (
-            "Submit this request on the Prompts page: a contact form in the footer. Then expand its Impact footprint (L2) "
-            "to see which code CrowdCode predicts it will touch."
+            "Send this request on Prompts: a contact form in the footer. Your first message in a session is "
+            "registered as the request (and the offline agent shows where the footer code lives). Then open Prompts → All "
+            "prompts and expand its Impact footprint (L2) to see which code CrowdCode predicts it will touch."
         ),
         prefill=PROMPTS["footer"],
 
@@ -1038,7 +1119,10 @@ STEPS: dict[str, Step] = {
     "l1_conflict": Step(
         "l1_conflict",
         "L1: a semantic conflict on submit",
-        lambda c: "Jimmy wants the newsletter popup to open as soon as the page loads. You think that annoys visitors: submit the opposite request.",
+        lambda c: (
+            "Jimmy wants the newsletter popup to open as soon as the page loads. You think that annoys visitors: send the "
+            "opposite request as a new agent session."
+        ),
         stage="L1",
         prefill=PROMPTS["popup_not"],
 
@@ -1073,14 +1157,31 @@ STEPS: dict[str, Step] = {
         goto=_l2_goto,
         enter=_l2_enter,
     ),
+    "l4_live": Step(
+        "l4_live",
+        "L4: a live conflict while coding",
+        lambda c: (
+            "Agent sessions let you chat with the coding agent while it edits real files. Jimmy is in one right now. Press "
+            "\"Fill the prompt box\" and send it in Prompts: the first line is your request, the "
+            "`replace` part is an exact instruction the offline agent can apply without an LLM key. Watch the Realtime "
+            "conflicts panel when the edit lands."
+        ),
+        stage="L4",
+        prefill=PROMPTS["live_edit"],
+        goto=lambda c: ("/prompts?tab=sessions", "Go to Prompts"),
+        enter=_l4_enter,
+        check=_l4_check,
+        complete=_l4_complete,
+        auto=_l4_auto,
+    ),
     "approve_footer": Step(
         "approve_footer",
         "Approve a request with no semantic conflict",
         lambda c: (
-            "Back on the Prompts page, press Approve on your footer contact form request. Compatible requests need no "
+            "On Overview → Requests, press Approve on your footer contact form request. Compatible requests need no "
             "meeting: a product owner can turn them straight into a decision."
         ),
-        goto=lambda c: ("/prompts", "Go to Prompts"),
+        goto=lambda c: ("/", "Go to Overview"),
         check=_approve_footer_check,
         complete=_approve_footer_complete,
         auto=lambda c: _approve_intent_as_me(c, c.intent("footer")),
@@ -1112,10 +1213,10 @@ STEPS: dict[str, Step] = {
         "ship_header",
         "Approve and dispatch Jimmy's header request",
         lambda c: (
-            "On the Prompts page, press Approve on Jimmy's header colour request, then send the new decision to the "
+            "On Overview → Requests, press Approve on Jimmy's header colour request, then send the new decision to the "
             "coding agent from History → Decisions."
         ),
-        goto=lambda c: ("/prompts", "Go to Prompts"),
+        goto=lambda c: ("/", "Go to Overview"),
         check=_ship_header_check,
         complete=_ship_header_complete,
         auto=_ship_header_auto,
@@ -1148,7 +1249,7 @@ STEPS: dict[str, Step] = {
         lambda c: (
             "You've been through a full team cycle: the L0 typing hint, an L1 semantic conflict and vote, L2 footprint "
             "overlaps, approval and dispatch, PR review and merge, and an L5 merge conflict. To use your own project, pick "
-            "\"New project\" in the project switcher (top left) and connect your repo. To use Claude or another LLM, add a key on the Integrations page."
+            "\"New project\" in the project switcher (top left) and connect your repo. To use Claude or another LLM, add a key on the LLM Provision page."
         ),
         kind="observe",
     ),

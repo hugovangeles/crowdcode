@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ChevronRight, MessageSquare } from "lucide-react";
+import { ChevronRight, MessageSquare } from "lucide-react";
 import { AuthGate } from "@/components/AuthGate";
 import { AppShell } from "@/components/AppShell";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -76,18 +76,8 @@ export default function ConflictsPage() {
 
   return (
     <AuthGate>
-      <AppShell>
+      <AppShell description="When prompts contradict each other, CrowdCode opens a discussion room for that conflict with a summary and AI-suggested options. Open one to discuss and vote.">
         <div className="space-y-6">
-          <div>
-            <h1 className="text-xl font-bold flex items-center gap-2">
-              <AlertTriangle className="w-5 h-5 text-rose-500" />
-              Conflicts
-            </h1>
-            <p className="text-sm text-[var(--text-muted)]">
-              When prompts contradict each other, CrowdCode opens a discussion room for that conflict with a summary and
-              AI-suggested options. Open one to discuss and vote.
-            </p>
-          </div>
 
           {list.length === 0 ? (
             <div className="cc-card p-8 text-center text-sm text-[var(--text-muted)]">

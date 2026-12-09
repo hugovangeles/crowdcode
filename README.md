@@ -90,7 +90,18 @@ npm run dev
 
 ## 安裝與啟動（本機開發）
 
-需求：Python 3.12+、Node.js 20+、Git。Windows 請把下面的 `.venv/bin/` 換成 `.venv\Scripts\`。
+需求：Python 3.12+、Node.js 20+、Git。
+
+### 一鍵安裝（macOS / Linux / WSL）
+
+```bash
+scripts/setup.sh    # 後端、資料庫、前端，加上 CrowdCode 的寫程式引擎（固定 1.19.6，裝在 .crowdcode/engine）
+scripts/start.sh    # 啟動後開 http://localhost:3000，Ctrl+C 停止
+```
+
+接著到 **LLM Provision** 加一把模型金鑰（OpenAI、Anthropic 或 Gemini）。CrowdCode Agent 就會用它寫程式；還沒加金鑰時用免費的入門模型。寫程式引擎以 opencode（MIT 授權）為基礎，授權聲明見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+下面是手動安裝的步驟。Windows 請把 `.venv/bin/` 換成 `.venv\Scripts\`。
 
 ### 1. 後端（FastAPI，port 8000）
 
@@ -123,6 +134,16 @@ cp .env.example .env
 ```
 
 不設定任何金鑰也能完整跑完示範與教學，AI 會使用離線的 `local_dev` 分析器。要接真正的 LLM，見[外部整合與所需憑證](#外部整合與所需憑證)。
+
+### 4.（選用）接上你的 opencode（含公司 gateway）
+
+已經在用 opencode 的話，CrowdCode 會直接沿用它的 model、公司 gateway 與 IT 權限規則：
+
+```bash
+scripts/setup-opencode.sh
+```
+
+或在 opencode 裡說一句「照 docs/opencode-setup.md 幫我把 CrowdCode 接上 opencode」。細節與疑難排解見 [docs/opencode-setup.md](docs/opencode-setup.md)。
 
 ### 更新程式碼之後
 
@@ -166,7 +187,7 @@ cp .env.example .env
 | Delivery | **Execution** | Tasks（執行佇列與進度）、Pull requests & merge（審核與合併閘門） |
 | | **Code** | 瀏覽 repo 檔案、分支與 commit |
 | | **History** | Decisions（決策紀錄與派工）、Project state、Analytics、Audit log |
-| Admin | **Team** / **AI agents** / **Integrations** / **Settings** | 成員與角色、Agent 與 LLM 設定、外部金鑰、專案規則與執行模式 |
+| Admin | **Team** / **AI agents** / **LLM Provision** / **Settings** | 成員與角色、Agent 與 LLM 設定、外部金鑰、專案規則與執行模式 |
 
 ## 使用 Docker Compose
 
@@ -188,7 +209,9 @@ docker compose up --build
 |---|---|---|
 | `SECRET_KEY` | 開發用預設值 | JWT 簽章與憑證加密金鑰。**正式環境必須更換。** |
 | `DATABASE_URL` | `sqlite:///./data/crowdcode.db` | 也可用 `postgresql+psycopg://...` |
-| `DEFAULT_LLM_PROVIDER` | `local_dev` | `local_dev`、`openai`、`anthropic`、`gemini` |
+| `DEFAULT_LLM_PROVIDER` | `auto` | 新專案的分析 AI。`auto` = 有 opencode 預設 model 就用，沒有就用離線 `local_dev`；另有 `opencode`、`openai`、`anthropic`、`gemini` |
+| `DEFAULT_CODING_AGENT` | `opencode` | 新專案的 Central Coding Agent。預設 opencode；後端主機沒有 opencode 時自動改用 CrowdCode 自己的 agent（`local_workspace_agent`），並在任務紀錄寫明原因 |
+| `OPENCODE_WELLKNOWN_ENABLED` / `OPENCODE_WELLKNOWN_URLS` | `true` / 空 | 自動讀 `opencode auth login` 過的公司設定（`.well-known/opencode`）；URLS 只給沒登入過的主機用 |
 | `OPENAI_API_KEY` / `OPENAI_MODEL` | 空 / `gpt-4o-mini` | |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | 空 / `claude-opus-5-5` | |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | 空 / `gemini-2.5-flash` | |
@@ -197,10 +220,10 @@ docker compose up --build
 | `CORS_ORIGINS` | `http://localhost:3000,...` | |
 | `EXECUTION_WORKER_ENABLED` | `true` | 背景 worker 自動執行佇列中的任務 |
 | `AGENT_TIMEOUT_SECONDS` / `VALIDATION_TIMEOUT_SECONDS` | `900` / `300` | Coding Agent 與測試的逾時 |
-| `CLAUDE_CODE_COMMAND` / `CODEX_COMMAND` / `GEMINI_CLI_COMMAND` | 見 .env.example | 外部 Coding Agent CLI 的指令格式，`{prompt}` 會以單一參數傳入，不經過 shell |
+| `OPENCODE_COMMAND` | `opencode run {prompt}` | opencode 的指令格式，`{prompt}` 會以單一參數傳入，不經過 shell。LLM Provision 存的 key 和模型會自動交給 opencode |
 | `ALLOW_FAULT_INJECTION` / `ALLOW_LOCAL_GIT_REMOTES` | `true` | 開發與測試用；正式環境會強制關閉 |
 
-LLM 金鑰也可以在 UI 的 **Integrations** 頁面以專案為單位設定，存入資料庫前會加密，畫面上只顯示遮罩後的值。
+LLM 金鑰也可以在 UI 的 **LLM Provision** 頁面以專案為單位設定，存入資料庫前會加密，畫面上只顯示遮罩後的值。
 
 ## 示範帳號與示範情境
 
@@ -289,7 +312,7 @@ CrowdCode 不會假裝整合已連線：沒有憑證時，UI 會明確顯示 **N
 
 | 整合 | 需要什麼 | 沒有憑證時 |
 |---|---|---|
-| OpenAI / Anthropic / Gemini | 對應的 API key（環境變數或 Integrations 頁面） | 使用決定性的 `local_dev` 分析器。若外部供應商呼叫失敗或回傳不符 schema，會改用 `local_dev` 並明確記錄 fallback 原因。 |
+| OpenAI / Anthropic / Gemini | 對應的 API key（環境變數或 LLM Provision 頁面） | 使用決定性的 `local_dev` 分析器。若外部供應商呼叫失敗或回傳不符 schema，會改用 `local_dev` 並明確記錄 fallback 原因。 |
 | Claude Code / Codex / Gemini CLI | 主機上安裝並登入對應 CLI | 顯示 unavailable 與原因，任務不會被標記為成功。 |
 | GitHub | `GITHUB_TOKEN`（或專案層級 token）與 repository 名稱 | 使用本機受管 Git repository，完整跑分支、PR、合併流程。 |
 | GitHub Webhook | `GITHUB_WEBHOOK_SECRET` | 不接收 webhook。 |
@@ -316,7 +339,7 @@ CrowdCode 不會假裝整合已連線：沒有憑證時，UI 會明確顯示 **N
 - 驗證步驟目前執行 Python（`pytest`、語法、靜態安全掃描）；其他語言的 linter / 型別檢查尚未接上。
 - Coding Agent 的沙箱是「獨立工作目錄 + 精簡環境變數 + 逾時」，尚未使用容器層級的隔離。
 - 背景 worker 在 API 行程內以執行緒運作，佇列存在資料庫中（重啟後可復原）；目前設計為單一後端行程，多台後端同時跑 worker 需要再加上跨行程的合併鎖。
-- 外部 Coding Agent CLI（Claude Code、Codex、Gemini CLI）的指令格式可在設定或 Integrations 調整；預設值依各 CLI 目前的非互動模式撰寫，CLI 版本更新時可能需要調整。
+- Central Coding Agent 只支援 opencode（加上 CrowdCode 自己的備援 agent）；Claude Code、Codex、Gemini CLI 已移除。opencode 指令格式依目前的 `opencode run` 撰寫，版本更新時可能需要調整。
 - 行事曆整合僅預留介面，不會自動建立會議或寄送邀請。
 
 ## 相關文件

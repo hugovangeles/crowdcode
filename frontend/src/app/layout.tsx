@@ -3,9 +3,9 @@ import "./globals.css";
 import { Providers } from "@/components/Providers";
 
 export const metadata: Metadata = {
-  title: "CrowdCode — AI-Native Collaborative Software Development Platform",
+  title: "CrowdCode",
   description:
-    "Intent-first collaborative software engineering with semantic conflict detection, AI facilitation, consensus governance, and centralized coding execution.",
+    "Your whole team describes changes in plain language. CrowdCode catches conflicting requests before code is written and delivers approved changes, tested and ready to merge.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

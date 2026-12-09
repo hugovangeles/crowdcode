@@ -1,0 +1,124 @@
+"""L1 on every session turn: does this request contradict what a teammate asked for in their session?
+
+An agent session has one intent (its first message), but people keep steering it: "make the title bigger" may be the
+fifth message of a session about something else, and it may already be merged. So each new request is compared with
+teammates' recent session requests (live or merged in the last week). A real contradiction (bigger vs smaller on the
+same title) opens a conflict case like any L1 conflict: the change can be explored but is not merged automatically
+until the team decides.
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.agent_platform.registry import effective_llm_choice, resolve_agent
+from app.ai.orchestrator import detect_semantic_conflict
+from app.models.agent_session import AgentSession, SessionMessage
+from app.models.base import utcnow
+from app.models.identity import ProjectSettings, User
+from app.models.intent import Intent
+from app.models.platform import IntegrationConfig
+from app.services.ai_usage import record_ai_usage
+from app.services.footprint import sensitivity_profile
+
+WINDOW = timedelta(days=7)
+PER_SESSION = 6
+MAX_SESSIONS = 12
+
+
+def _requests(db: Session, session: AgentSession, since) -> list[str]:
+    rows = (
+        db.query(SessionMessage)
+        .filter(SessionMessage.session_id == session.id, SessionMessage.role == "user", SessionMessage.created_at >= since)
+        .order_by(SessionMessage.seq.desc())
+        .limit(40)
+        .all()
+    )
+    out: list[str] = []
+    for r in rows:
+        if not (r.meta or {}).get("user_id"):
+            continue  # tool results, notices
+        text = " ".join(b.get("text", "") for b in r.blocks or [] if b.get("type") == "text" and not b.get("_attachment")).strip()
+        if text and not text.startswith("[CrowdCode notice]"):
+            out.append(text[:500])
+        if len(out) >= PER_SESSION:
+            break
+    return list(reversed(out))
+
+
+def teammates_requests(db: Session, session: AgentSession) -> list[dict[str, Any]]:
+    since = utcnow() - WINDOW
+    others = (
+        db.query(AgentSession)
+        .filter(AgentSession.project_id == session.project_id, AgentSession.user_id != session.user_id,
+                AgentSession.intent_id.isnot(None), AgentSession.last_activity_at >= since)
+        .order_by(AgentSession.last_activity_at.desc())
+        .limit(MAX_SESSIONS)
+        .all()
+    )
+    out = []
+    for o in others:
+        reqs = _requests(db, o, since)
+        intent = db.query(Intent).filter(Intent.id == o.intent_id).first()
+        if not reqs or intent is None or intent.deleted_at is not None:
+            continue
+        owner = db.query(User).filter(User.id == o.user_id).first()
+        out.append({
+            "id": str(intent.id),
+            "title": o.title,
+            "original_prompt": "Requests made in this session, oldest first:\n" + "\n".join(f"- {r}" for r in reqs),
+            "status": "merged" if intent.status == "Completed" else intent.status,
+            "contributor_id": str(o.user_id),
+            "contributor": (owner.full_name or owner.username) if owner else "",
+            "_session_id": str(o.id),
+        })
+    return out
+
+
+def check_turn(db: Session, session: AgentSession, text: str) -> dict[str, Any] | None:
+    """Returns the conflict that was opened (or joined), or None."""
+    from app.services.intent_engine import open_semantic_conflict
+
+    if not session.intent_id or len(text.strip()) < 2:
+        return None
+    preferred = effective_llm_choice(db, session.project_id)
+    if preferred == "local_dev":
+        return None  # the offline matcher cannot judge "bigger vs smaller" reliably; L2/L3 still run
+    intent = db.query(Intent).filter(Intent.id == session.intent_id).first()
+    if intent is None or intent.status == "Conflict Detected":
+        return None
+    existing = teammates_requests(db, session)
+    if not existing:
+        return None
+    configs = db.query(IntegrationConfig).filter(IntegrationConfig.project_id == session.project_id).all()
+    rt = resolve_agent(db, session.project_id, "conflict-detector", intent_id=intent.id)
+    new_payload = {"id": str(intent.id), "title": session.title, "original_prompt": text,
+                   "affected_modules": intent.affected_modules, "confidence_score": 0.9}
+    res = detect_semantic_conflict(new_payload, [{k: v for k, v in e.items() if not k.startswith("_")} for e in existing],
+                                   {"note": "Compare the new request with each teammate's session requests."},
+                                   preferred_provider=preferred, integration_configs=configs, runtime=rt)
+    record_ai_usage(db, project_id=session.project_id, agent_role="ConflictDetector", result=res,
+                    requested_provider=rt.requested, resource_type="intent", resource_id=intent.id)
+    data = res.data
+    if data.get("relationship") != "conflict" or not data.get("conflicting_intent_ids"):
+        return None
+    ps = db.query(ProjectSettings).filter(ProjectSettings.project_id == session.project_id).first()
+    confidence = float(data.get("confidence_score", 0.9))
+    blocking = confidence >= sensitivity_profile(ps.conflict_sensitivity if ps else "balanced")["semantic_block"]
+    # A merged change stays merged (Completed); the conflict decides what happens next.
+    keep = {i.id: i.status for i in db.query(Intent).filter(
+        Intent.id.in_([uuid.UUID(x) for x in data["conflicting_intent_ids"]])).all() if i.status == "Completed"}
+    conflict, _ = open_semantic_conflict(db, intent, data, res, blocking, confidence)
+    for i in db.query(Intent).filter(Intent.id.in_(list(keep))).all():
+        i.status = keep[i.id]
+    if not blocking:
+        intent.status = intent.status if intent.status != "Conflict Detected" else "Ready"
+    others = [e for e in existing if e["id"] in set(data["conflicting_intent_ids"])]
+    return {
+        "conflict_id": str(conflict.id), "conflict_code": conflict.conflict_code, "topic": conflict.topic,
+        "blocking": blocking, "confidence": confidence, "summary": data.get("summary") or data.get("actual_disagreement") or "",
+        "with": [{"contributor": e["contributor"], "status": e["status"], "session_id": e["_session_id"]} for e in others],
+    }

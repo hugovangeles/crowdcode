@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot } from "lucide-react";
 import { AuthGate } from "@/components/AuthGate";
 import { AppShell } from "@/components/AppShell";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -26,7 +25,20 @@ export default function AgentSettingsPage() {
     queryFn: () => apiFetch<Array<Record<string, any>>>("/agents/capabilities"),
   });
 
+  const modelsQuery = useQuery({
+    queryKey: ["session-models", activeProjectId],
+    queryFn: () =>
+      apiFetch<{ models: Array<{ ref: string; provider: string; model: string; source: string }>; default_model?: { ref: string; label: string; source: string } }>(
+        `/projects/${activeProjectId}/session-models`
+      ),
+    enabled: !!activeProjectId,
+  });
+
   const settings = projectQuery.data?.settings;
+  const models = modelsQuery.data?.models || [];
+  const llmConnected = models.length > 0 || !!modelsQuery.data?.default_model?.ref;
+  // Old provider-only values ("openai", "local_dev", "opencode") read as Auto: the model list replaces them.
+  const reasoningValue = settings && (settings.preferred_llm_provider.includes(":") || settings.preferred_llm_provider.includes("/")) ? settings.preferred_llm_provider : "auto";
 
   async function updateSettings(patch: Record<string, unknown>) {
     if (!activeProjectId) return;
@@ -42,17 +54,8 @@ export default function AgentSettingsPage() {
 
   return (
     <AuthGate>
-      <AppShell>
+      <AppShell description="Choose how approved work is run, one task at a time or in parallel, and see which coding agents are available.">
         <div className="space-y-6">
-          <div>
-            <h1 className="text-xl font-bold flex items-center gap-2">
-              <Bot className="w-5 h-5 text-blue-500" />
-              AI Agent & Central Orchestration Settings
-            </h1>
-            <p className="text-sm text-[var(--text-muted)]">
-              Configure execution mode (Strict Sequential vs. Controlled Parallel Git Worktrees) and inspect real coding-agent adapter availability.
-            </p>
-          </div>
 
           {msg && <div className="p-2.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-xs">{msg}</div>}
 
@@ -70,18 +73,43 @@ export default function AgentSettingsPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold mb-1">Reasoning LLM Provider</label>
+                <label className="block text-xs font-semibold mb-1">Merging</label>
                 <select
                   className="cc-select"
-                  value={settings.preferred_llm_provider}
-                  onChange={(e) => updateSettings({ preferred_llm_provider: e.target.value })}
+                  value={settings.auto_merge === false ? "manual" : "auto"}
+                  onChange={(e) => updateSettings({ auto_merge: e.target.value === "auto" })}
                 >
-                  <option value="local_dev">CrowdCode Local Semantic Analyzer</option>
-                  <option value="opencode">opencode config (agent model or default `model`)</option>
-                  <option value="openai">OpenAI (Requires Key in Integrations)</option>
-                  <option value="anthropic">Anthropic Claude (Requires Key)</option>
-                  <option value="gemini">Google Gemini (Requires Key)</option>
+                  <option value="auto">Automatic: each finished change merges by itself (default)</option>
+                  <option value="manual">Manual: hand off, then a product owner approves</option>
                 </select>
+                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  Automatic still runs the tests and the merge gate first; a real intent conflict always stops for the team.
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Reasoning model</label>
+                {llmConnected ? (
+                  <select className="cc-select" value={reasoningValue} onChange={(e) => updateSettings({ preferred_llm_provider: e.target.value })}>
+                    <option value="auto">
+                      Auto{modelsQuery.data?.default_model?.ref ? `: ${modelsQuery.data.default_model.label}` : ""}
+                    </option>
+                    {models.map((m) => (
+                      <option key={m.ref} value={m.ref}>
+                        {m.model} ({m.provider})
+                      </option>
+                    ))}
+                    {reasoningValue !== "auto" && !models.some((m) => m.ref === reasoningValue) && <option value={reasoningValue}>{reasoningValue}</option>}
+                  </select>
+                ) : (
+                  <select className="cc-select" value="auto" disabled>
+                    <option value="auto">CrowdCode Local Semantic Analyzer (no LLM connected)</option>
+                  </select>
+                )}
+                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  {llmConnected
+                    ? "Used for intent analysis, conflict checks and reviews. Models come from the keys in LLM Provision."
+                    : "Connect a key in LLM Provision to use a real model. The offline analyzer is only used until then."}
+                </p>
               </div>
               <div>
                 <label className="block text-xs font-semibold mb-1">Central Coding Agent</label>
@@ -90,12 +118,18 @@ export default function AgentSettingsPage() {
                   value={settings.preferred_coding_agent}
                   onChange={(e) => updateSettings({ preferred_coding_agent: e.target.value })}
                 >
-                  {(capsQuery.data || []).map((ag) => (
-                    <option key={ag.id} value={ag.id}>
-                      {ag.display_name} ({ag.status})
-                    </option>
-                  ))}
+                  {(capsQuery.data || [])
+                    .filter((ag) => ag.id !== "agent_session")
+                    .map((ag) => (
+                      <option key={ag.id} value={ag.id}>
+                        {ag.display_name} ({ag.status})
+                      </option>
+                    ))}
                 </select>
+                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                  The CrowdCode Agent writes the code with the model from LLM Provision. If its engine is missing on the server,
+                  the built-in fallback agent takes over and the task log says so.
+                </p>
               </div>
             </div>
           )}

@@ -4,6 +4,7 @@ from datetime import datetime
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.config import get_settings
 from app.core.database import Base
 from app.models.base import JSONType, SoftDeleteMixin, TimestampMixin, UUIDPrimaryKeyMixin, utcnow
 
@@ -99,8 +100,14 @@ class ProjectSettings(Base, UUIDPrimaryKeyMixin):
     )
     auto_analyze: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     require_ai_review_gate: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    preferred_llm_provider: Mapped[str] = mapped_column(String(64), default="local_dev", nullable=False)
-    preferred_coding_agent: Mapped[str] = mapped_column(String(64), default="local_workspace_agent", nullable=False)
+    # Agent-session changes ship by themselves: each finished turn that passes validation and the merge gate is
+    # merged into the protected branch with no hand-off or human approval. Off = hand off + approvals as before.
+    auto_merge: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # New projects follow DEFAULT_LLM_PROVIDER / DEFAULT_CODING_AGENT ("auto" picks opencode when it is set up).
+    preferred_llm_provider: Mapped[str] = mapped_column(String(64), default=lambda: get_settings().default_llm_provider, nullable=False)
+    preferred_coding_agent: Mapped[str] = mapped_column(
+        String(64), default=lambda: get_settings().default_coding_agent, nullable=False
+    )
     # strict (recall first) | balanced | quiet (precision first)
     conflict_sensitivity: Mapped[str] = mapped_column(String(16), default="balanced", nullable=False)
     ai_budget_per_intent_ntd: Mapped[float] = mapped_column(Float, default=100.0, nullable=False)

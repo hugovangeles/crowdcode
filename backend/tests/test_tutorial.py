@@ -81,7 +81,14 @@ def test_tutorial_walkthrough_end_to_end(client):  # noqa: F811
     assert stages == ["L1", "L2", "L2"]
 
     t = act("next")
-    assert t["step"]["key"] == "approve_footer"
+    assert t["step"]["key"] == "l4_live"
+    board = client.get(f"/api/v1/projects/{pid}/claims", headers=_auth(tok)).json()["claims"]
+    assert [c["path"] for c in board] == ["style.css"]  # Jimmy's live session
+    t = act("auto")  # the learner's session edits the same line -> Claim Guard alert on both sides
+    assert t["step"]["key"] == "approve_footer", t["messages"][-3:]
+    assert any(m["who"] == "system" and "Claim Guard" in m["text"] for m in t["messages"])
+    stages = sorted(c["detected_stage"] for c in client.get(f"/api/v1/projects/{pid}/conflicts", headers=_auth(tok)).json())
+    assert stages == ["L1", "L2", "L2", "L4"]
     t = act("auto")
     assert t["step"]["key"] == "execute_footer"
     t = act("auto")
@@ -104,8 +111,9 @@ def test_tutorial_walkthrough_end_to_end(client):  # noqa: F811
     metrics = client.get(f"/api/v1/projects/{pid}/shift-left", headers=_auth(tok)).json()
     assert metrics["conflicts_by_stage"]["L1"] == 1
     assert metrics["conflicts_by_stage"]["L2"] == 2
+    assert metrics["conflicts_by_stage"]["L4"] == 1
     assert metrics["conflicts_by_stage"]["L5"] == 1
-    assert metrics["shift_left_ratio"] == 0.75
+    assert metrics["shift_left_ratio"] == 0.6
     assert "L1=1" in t["step"]["body"]
 
     t = act("next")

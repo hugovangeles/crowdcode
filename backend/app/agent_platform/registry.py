@@ -66,6 +66,7 @@ def _builtin_specs() -> dict[str, AgentSpec]:
         FACILITATOR_PROMPT,
         INTENT_ANALYST_PROMPT,
     )
+    from app.services.agent_session import BUILD_PROMPT
 
     readonly = [{"action": "edit", "resource": "*", "effect": "deny"}, {"action": "shell", "resource": "*", "effect": "deny"}]
     specs = [
@@ -92,6 +93,13 @@ def _builtin_specs() -> dict[str, AgentSpec]:
             mode="subagent", status="planned", permissions=readonly,
         ),
         AgentSpec(
+            "build", "Build (session coding agent)",
+            "Conversational coding agent of agent sessions: reads and edits files in the session's own worktree. "
+            "Every write passes Claim Guard (L4).",
+            "L4", steps=30, system=BUILD_PROMPT,
+            tools=["list_files", "grep", "read_file", "write_file", "edit_file", "delete_file", "fetch_url", "run_checks"],
+        ),
+        AgentSpec(
             "facilitator", "Facilitator", "Mediates the discussion room of a conflict.", "discussion",
             system=FACILITATOR_PROMPT, permissions=readonly,
         ),
@@ -109,6 +117,7 @@ ROLE_TO_AGENT = {
     "ConflictDetector": "conflict-detector",
     "Facilitator": "facilitator",
     "CodeReviewer": "code-reviewer",
+    "SessionAgent": "build",
 }
 
 
@@ -246,15 +255,13 @@ def _opencode_client(cfg: LayeredConfig, provider_id: str, model_id: str) -> Bas
                 trusted = {**trusted, **block[provider_id]}
     if not trusted:
         return None
-    p = substitute(trusted, source_dir_for_provider(cfg, provider_id))
+    p = substitute(trusted, source_dir_for_provider(cfg, provider_id), cfg.env)
     settings = p.get("settings") or p.get("options") or {}
     api_key = str(settings.get("apiKey") or "")
     if not api_key:
         for var in p.get("env") or []:
-
-
-            if os.environ.get(str(var)):
-                api_key = os.environ[str(var)]
+            if value := (cfg.env.get(str(var)) or os.environ.get(str(var), "")):
+                api_key = value
                 break
     headers = {str(k): str(v) for k, v in {**(settings.get("headers") or {}), **(p.get("headers") or {})}.items()}
     model_cfg = (p.get("models") or {}).get(model_id) or {}
@@ -275,6 +282,37 @@ def intent_spent_ntd(db: Session, intent_id: uuid.UUID, rate: float) -> float:
     return round(sum(r[0] or 0.0 for r in rows) * rate, 2)
 
 
+def _is_tutorial(db: Session, project_id: uuid.UUID) -> bool:
+    from app.models.tutorial import TutorialSession
+
+    return db.query(TutorialSession.id).filter(TutorialSession.project_id == project_id).first() is not None
+
+
+def effective_llm_choice(db: Session, project_id: uuid.UUID) -> str:
+    """The reasoning model the project really uses: ``opencode``, ``openai:<model>``-style refs, a provider name,
+    or ``local_dev``.
+
+    The offline Semantic Analyzer is only used while no LLM is connected (no key in LLM Provision and no opencode
+    default model). Once one is, ``auto`` and a stale ``local_dev`` both use it. Tutorial sandboxes stay offline
+    on purpose, so they behave the same with or without keys.
+    """
+    ps = project_settings(db, project_id)
+    choice = (ps.preferred_llm_provider if ps else "auto") or "auto"
+    if choice == "local_dev" and _is_tutorial(db, project_id):
+        return "local_dev"
+    if choice not in {"auto", "local_dev"}:
+        return choice
+    _, _, cfg = project_registry(db, project_id)
+    if cfg.merged.get("model"):
+        return "opencode"
+    configs = db.query(IntegrationConfig).filter(IntegrationConfig.project_id == project_id).all()
+    for name in ("anthropic", "openai", "gemini"):
+        client = resolve_external_provider(name, configs)
+        if client is not None:
+            return f"{name}:{client.model}"
+    return "local_dev"
+
+
 def resolve_agent(
     db: Session,
     project_id: uuid.UUID,
@@ -285,19 +323,28 @@ def resolve_agent(
     specs, _, cfg = project_registry(db, project_id)
     spec = specs[agent_id]
     ps = project_settings(db, project_id)
-    preferred = (ps.preferred_llm_provider if ps else "local_dev") or "local_dev"
+    preferred = effective_llm_choice(db, project_id)
+    pinned = ""
+    if ":" in preferred and preferred.split(":", 1)[0] in PROVIDER_CLASSES:  # a model picked from LLM Provision
+        preferred, pinned = preferred.split(":", 1)
+    elif "/" in preferred:  # an opencode provider/model ref
+        pinned, preferred = preferred, "opencode"
     configs = db.query(IntegrationConfig).filter(IntegrationConfig.project_id == project_id).all()
 
     if spec.disabled:
         return AgentRuntime(spec, None, preferred, f"agent {agent_id} is disabled in configuration")
 
-    model_ref = spec.model or (cfg.merged.get("model", "") if preferred == "opencode" else "")
+    model_ref = spec.model or (pinned if "/" in pinned else "") or (cfg.merged.get("model", "") if preferred == "opencode" else "")
+    if not spec.model and pinned and "/" not in pinned:
+        model_ref = f"{preferred}/{pinned}"
     if not model_ref and preferred in {"local_dev", "opencode"}:
         return AgentRuntime(spec, None, "local_dev" if preferred == "local_dev" else "opencode (no model set)",
                             "" if preferred == "local_dev" else "opencode mode, but no agent model or default `model` is configured")
 
     provider_id, model_id = (model_ref.split("#", 1)[0].split("/", 1) + [""])[:2] if model_ref else (preferred, "")
     requested = model_ref or preferred
+    if pinned and "/" not in pinned and not spec.model:
+        requested = f"{preferred}:{pinned}"  # same ref the model pickers use
 
     decision: PolicyDecision = evaluate_policy(cfg.policies, "provider.use", provider_id)
     if not decision.allowed:
@@ -320,6 +367,66 @@ def resolve_agent(
         return AgentRuntime(spec, None, requested, f"{requested}: provider not configured (no credentials or endpoint)")
     return AgentRuntime(spec, client, requested)
 
+
+
+def _picked_model(db: Session, project_id: uuid.UUID, model_ref: str) -> BaseLLMProvider | str:
+    """Client for a model the person picked in a session, or the reason it cannot be used."""
+    _, _, cfg = project_registry(db, project_id)
+    if ":" in model_ref and model_ref.split(":", 1)[0] in PROVIDER_CLASSES:
+        provider_id, model_id = model_ref.split(":", 1)
+        make = lambda: resolve_external_provider(provider_id, db.query(IntegrationConfig).filter(IntegrationConfig.project_id == project_id).all())  # noqa: E731
+    else:
+        provider_id, model_id = (model_ref.split("/", 1) + [""])[:2]
+        make = lambda: _opencode_client(cfg, provider_id, model_id) if model_id else None  # noqa: E731
+    decision = evaluate_policy(cfg.policies, "provider.use", provider_id)
+    if not decision.allowed:
+        return decision.reason("provider.use", provider_id)
+    client = make()
+    if client is None:
+        return f"{model_ref}: no key or endpoint for {provider_id} on this project any more; pick another model."
+    if ":" in model_ref:
+        client.model = model_id
+        if hasattr(client, "upstream_model"):
+            client.upstream_model = model_id
+    return client
+
+def resolve_session_agent(
+    db: Session, project_id: uuid.UUID, *, intent_id: uuid.UUID | None = None, model_ref: str = "",
+) -> AgentRuntime:
+    """The build agent of agent sessions. Like :func:`resolve_agent`, but a project left on the offline analyzer
+    (``local_dev``) or on opencode without a model still gets a real model when this machine has one: an offline
+    coding agent cannot write code, so falling back silently would only waste the person's turn.
+
+    Order: the project's own choice, then opencode's default model, then an Anthropic or OpenAI key (Integrations
+    or backend env). Policy denials, the per-intent budget and a disabled agent are never overridden.
+    """
+    rt = resolve_agent(db, project_id, "build", intent_id=intent_id)
+    if model_ref and not rt.skip_reason.startswith(("AI budget", "agent build is disabled")):
+        picked = _picked_model(db, project_id, model_ref)
+        if isinstance(picked, str):
+            return AgentRuntime(rt.spec, None, model_ref, picked)
+        return AgentRuntime(rt.spec, picked, model_ref)
+    if rt.provider is not None or rt.requested not in {"local_dev", "opencode (no model set)"}:
+        return rt
+    _, _, cfg = project_registry(db, project_id)
+    configs = db.query(IntegrationConfig).filter(IntegrationConfig.project_id == project_id).all()
+    candidates: list[tuple[str, Any]] = []
+    if model_ref := cfg.merged.get("model", ""):
+        provider_id, model_id = (model_ref.split("#", 1)[0].split("/", 1) + [""])[:2]
+        candidates.append((provider_id, lambda: _opencode_client(cfg, provider_id, model_id) if model_id else None))
+    for name in ("anthropic", "openai"):
+        candidates.append((name, lambda n=name: resolve_external_provider(n, configs)))
+    for provider_id, make in candidates:
+        if not evaluate_policy(cfg.policies, "provider.use", provider_id).allowed:
+            continue
+        client = make()
+        if client is not None:
+            return AgentRuntime(rt.spec, client, f"{client.name}:{client.model}")
+    return AgentRuntime(
+        rt.spec, None, rt.requested,
+        "no model is available on this machine: log in to your company opencode (`opencode auth login <gateway URL>`) "
+        "or add an Anthropic / OpenAI key in LLM Provision.",
+    )
 
 def registry_public_view(db: Session, project_id: uuid.UUID) -> dict[str, Any]:
     specs, external, cfg = project_registry(db, project_id)

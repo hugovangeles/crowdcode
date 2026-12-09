@@ -71,10 +71,10 @@ def get_project_with_roles(
         .first()
     )
     roles: list[str] = list(pm.roles) if pm else []
+    # Only the workspace owner sees every project in it; everyone else needs a project membership,
+    # so removing someone from a project really cuts their access.
     if org_role == "organization_owner" and "organization_owner" not in roles:
         roles.append("organization_owner")
-    elif org_role and not roles:
-        roles.append(org_role)
 
     if not roles:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not a member of this project")

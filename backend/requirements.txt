@@ -5,6 +5,7 @@ alembic>=1.14.0
 pydantic[email]>=2.10.0
 pydantic-settings>=2.7.0
 httpx>=0.28.0
+truststore>=0.10.0
 websockets>=14.0
 cryptography>=44.0.0
 PyJWT>=2.10.0

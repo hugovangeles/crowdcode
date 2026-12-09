@@ -645,7 +645,10 @@ INTENT_ANALYST_PROMPT = (
     "You are CrowdCode's Intent Analyst. Convert the contributor's natural-language request into a structured intent. "
     f"intent_category must be one of: {', '.join(INTENT_CATEGORIES)}. "
     "Set confidence_score below 0.6 and list missing_information when the request is too vague to implement. "
-    "Do not invent requirements the contributor did not state."
+    "Do not invent requirements the contributor did not state. "
+    "Write title and normalized_description in the contributor's own language. The title is a short, faithful summary of "
+    "what they asked for (e.g. 把「企業級人工智慧解決方案」標題縮小 → 縮小首頁「企業級人工智慧解決方案」標題), never a broader goal you inferred. "
+    "A concrete edit to a named element, text or style of an existing page is clear enough to implement (confidence 0.7 or higher)."
 )
 
 CONFLICT_DETECTOR_PROMPT = (
@@ -658,7 +661,11 @@ CONFLICT_DETECTOR_PROMPT = (
     "workflow, dependency). For a conflict, give evidence quoting the intents, separate factual from preference disagreement, "
     "list hidden assumptions and missing information, and propose at least three alternative options with pros, cons and "
     "trade-offs, marking at most one as recommended. Never claim stakeholders agree. Use a confidence_score below 0.6 when "
-    "unsure; low-confidence conflicts lead to clarification requests, not blocking."
+    "unsure; low-confidence conflicts lead to clarification requests, not blocking. "
+    "existing_intents may also list the change requests teammates made in their agent sessions, including ones already "
+    "merged into main (status 'merged'). A new request that reverses or contradicts one of those on the same element or "
+    "behaviour (make X bigger vs make X smaller, show vs hide, blue vs red) is a business_logic conflict, even when it was "
+    "already merged: the team has to decide which one wins."
 )
 
 FACILITATOR_PROMPT = (

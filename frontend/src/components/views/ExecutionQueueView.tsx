@@ -31,6 +31,16 @@ export default function ExecutionQueueView() {
 
   const [actionError, setActionError] = useState<string | null>(null);
 
+  async function resolveWithAgent(id: string) {
+    setActionError(null);
+    try {
+      const res = await apiFetch<{ session: { id: string } }>(`/execution-tasks/${id}/resolve-with-agent`, { method: "POST" });
+      window.location.href = `/prompts?tab=sessions&session=${res.session.id}`;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function taskAction(id: string, action: string, body?: Record<string, unknown>) {
     setActionError(null);
     try {
@@ -148,7 +158,17 @@ export default function ExecutionQueueView() {
                                 Resume
                               </button>
                             )}
-                            {["Failed", "Requires Human Input"].includes(t.status) && (
+                            {t.current_stage === "git_merge_conflict" && t.assigned_agent === "agent_session" && (
+                              <button
+                                type="button"
+                                onClick={() => resolveWithAgent(t.id)}
+                                className="px-2 py-1 rounded bg-amber-600 text-white text-xs whitespace-nowrap"
+                                title="Send the change back to its agent session: it moves onto the latest branch and the agent redoes it"
+                              >
+                                Resolve with agent
+                              </button>
+                            )}
+                            {["Failed", "Requires Human Input"].includes(t.status) && !(t.current_stage === "git_merge_conflict" && t.assigned_agent === "agent_session") ? (
                               <button
                                 type="button"
                                 onClick={() => taskAction(t.id, "retry")}
@@ -157,7 +177,7 @@ export default function ExecutionQueueView() {
                               >
                                 <RotateCcw className="w-3 h-3" />
                               </button>
-                            )}
+                            ) : null}
                             {!["Completed", "Merged", "Cancelled"].includes(t.status) && (
                               <button
                                 type="button"

@@ -9,6 +9,7 @@ import {
   Bell,
   Bot,
   Check,
+  ChevronDown,
   ChevronsUpDown,
   Cpu,
   FolderGit2,
@@ -18,6 +19,8 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Moon,
   Plug,
   Plus,
@@ -53,7 +56,7 @@ const NAV_SECTIONS: Array<{ title: string | null; items: Array<{ href: string; l
     items: [
       { href: "/team", label: "Team", icon: Users },
       { href: "/agent-settings", label: "AI agents", icon: Bot },
-      { href: "/integrations", label: "Integrations", icon: Plug },
+      { href: "/integrations", label: "LLM Provision", icon: Plug },
       { href: "/settings", label: "Settings", icon: Settings },
     ],
   },
@@ -83,7 +86,20 @@ export interface ProjectSummary {
   your_roles: string[];
 }
 
-export function AppShell({ children }: { children: React.ReactNode }) {
+export function AppShell({
+  children,
+  title,
+  description,
+  wide = false,
+}: {
+  children: React.ReactNode;
+  /** Use the full window width (no max-width), e.g. for the agent chat. */
+  wide?: boolean;
+  /** Page title shown in the top bar; defaults to the sidebar label of the current page. */
+  title?: string;
+  /** One- or two-sentence intro shown under the title in the top bar. */
+  description?: string;
+}) {
   const pathname = usePathname();
   const qc = useQueryClient();
   const {
@@ -91,19 +107,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     token,
     activeProjectId,
     setActiveProjectId,
-    setAuth,
     logout,
     theme,
     setTheme,
     pushWsEvent,
     tutorialProjectId,
     tutorialMinimized,
+    sidebarCollapsed,
+    setSidebarCollapsed,
   } = useAppStore();
   // The tutorial panel is fixed to the right edge: keep page content clear of it on wide screens.
   const tutorialDocked = !!tutorialProjectId && !tutorialMinimized;
   const [mobileOpen, setMobileOpen] = useState(false);
+  // Icons-only mode applies to the desktop sidebar; the mobile drawer always shows labels.
+  const collapsed = sidebarCollapsed && !mobileOpen;
   const [notifOpen, setNotifOpen] = useState(false);
-  const [switchingUser, setSwitchingUser] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
 
   // Deep link: any page can open the new-project dialog with ?new=1
@@ -173,35 +191,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const unreadCount = (notificationsQuery.data || []).filter((n) => !n.is_read).length;
 
-  async function handleDemoUserSwitch(username: string) {
-    setSwitchingUser(true);
-    try {
-      const res = await apiFetch<{ access_token: string; user: AuthUser }>("/auth/login", {
-        method: "POST",
-        body: JSON.stringify({
-          username_or_email: username,
-          password: "crowdcode-demo-password",
-        }),
-      });
-      setAuth(res.access_token, res.user);
-      qc.invalidateQueries();
-    } finally {
-      setSwitchingUser(false);
-    }
-  }
-
   return (
     <div className="min-h-screen flex">
       {/* Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col transition-transform md:static md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 w-64 ${collapsed ? "md:w-16" : ""} shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col transition-[transform,width] md:sticky md:top-0 md:h-screen md:translate-x-0 ${
           mobileOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <div className="h-14 px-4 flex items-center justify-between border-b border-[var(--border-subtle)]">
-          <Link href="/" className="flex items-center gap-2 font-bold tracking-tight">
+        <div
+          className={`h-16 flex items-center border-b border-[var(--border-subtle)] ${
+            collapsed ? "justify-center px-2" : "justify-between px-4"
+          }`}
+        >
+          <Link href="/" title="CrowdCode" className="flex items-center gap-2 font-bold tracking-tight">
             <FolderGit2 className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-            <span>CrowdCode</span>
+            {!collapsed && <span>CrowdCode</span>}
           </Link>
           <button
             type="button"
@@ -213,8 +218,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </button>
         </div>
 
-        <div className="p-3 border-b border-[var(--border-subtle)]">
+        <div className={`${collapsed ? "p-2" : "p-3"} border-b border-[var(--border-subtle)]`}>
           <ProjectSwitcher
+            compact={collapsed}
             projects={projectsQuery.data || []}
             activeProjectId={activeProjectId}
             onSelect={(id) => {
@@ -231,7 +237,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <nav aria-label="Primary Navigation" className="flex-1 overflow-y-auto p-2 space-y-3">
           {NAV_SECTIONS.map((section) => (
             <div key={section.title || "top"} className="space-y-0.5">
-              {section.title && (
+              {section.title && collapsed && <div className="mx-2 my-2 border-t border-[var(--border-subtle)]" />}
+              {section.title && !collapsed && (
                 <div className="px-3 pt-1 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   {section.title}
                 </div>
@@ -244,14 +251,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     key={item.href}
                     href={item.href}
                     onClick={() => setMobileOpen(false)}
-                    className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition ${
+                    title={collapsed ? item.label : undefined}
+                    aria-label={collapsed ? item.label : undefined}
+                    className={`flex items-center gap-2.5 ${collapsed ? "justify-center px-0" : "px-3"} py-2 rounded-lg text-sm font-medium transition ${
                       active
                         ? "bg-blue-600 text-white"
                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
                     }`}
                   >
                     <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
+                    {!collapsed && <span className="truncate">{item.label}</span>}
                   </Link>
                 );
               })}
@@ -259,47 +268,26 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
 
-        <div className="p-3 border-t border-[var(--border-subtle)] space-y-2">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            Switch Demo Persona
-          </div>
-          <div className="flex gap-1 flex-wrap">
-            {["ben", "jimmy", "bear", "observer"].map((uname) => (
-              <button
-                key={uname}
-                type="button"
-                disabled={switchingUser}
-                onClick={() => handleDemoUserSwitch(uname)}
-                className={`px-2 py-0.5 rounded text-xs font-medium border ${
-                  user?.username === uname
-                    ? "bg-blue-600 text-white border-blue-600"
-                    : "border-[var(--border-subtle)] hover:bg-[var(--bg-muted)]"
-                }`}
-              >
-                {uname}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center justify-between pt-1">
-            <div className="min-w-0">
-              <div className="text-xs font-semibold truncate">{user?.full_name}</div>
-              <div className="text-[11px] text-[var(--text-muted)] truncate">@{user?.username}</div>
-            </div>
-            <button
-              type="button"
-              onClick={logout}
-              title="Sign Out"
-              className="p-1.5 rounded-md hover:bg-[var(--bg-muted)] text-[var(--text-muted)]"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
+        <div
+          className={`hidden md:flex p-2 border-t border-[var(--border-subtle)] ${
+            collapsed ? "justify-center" : "justify-end"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed(!collapsed)}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+          >
+            {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+          </button>
         </div>
       </aside>
 
       {/* Main Content */}
       <div className={`flex-1 flex flex-col min-w-0 ${tutorialDocked ? "lg:pr-[424px]" : ""}`}>
-        <header className="h-14 px-4 md:px-6 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 sticky top-0 z-30">
+        <header className="h-16 px-4 md:px-6 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-3 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -309,8 +297,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             >
               <Menu className="w-5 h-5" />
             </button>
-            <div className="text-sm font-semibold truncate">
-              {NAV_ITEMS.find((n) => isActive(pathname, n.href))?.label || "CrowdCode"}
+            <div className="min-w-0">
+              <h1 className="text-base font-bold leading-tight truncate">
+                {title || NAV_ITEMS.find((n) => isActive(pathname, n.href))?.label || "CrowdCode"}
+              </h1>
+              {description && (
+                <p className="text-xs leading-snug text-[var(--text-muted)] line-clamp-2 max-w-4xl" title={description}>
+                  {description}
+                </p>
+              )}
             </div>
           </div>
 
@@ -379,10 +374,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
               )}
             </div>
+
+            <UserMenu user={user} onSignOut={() => {
+              logout();
+              qc.clear();
+            }} />
           </div>
         </header>
 
-        <main className="flex-1 p-4 md:p-6 max-w-7xl w-full mx-auto">{children}</main>
+        <main className={`flex-1 p-4 md:p-6 w-full mx-auto ${wide ? "max-w-none" : "max-w-7xl"}`}>{children}</main>
       </div>
 
       {mobileOpen && (
@@ -390,6 +390,75 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
       <NewProjectWizard open={wizardOpen} onClose={() => setWizardOpen(false)} />
       <TutorialPanel />
+    </div>
+  );
+}
+
+/** Account menu in the top-right corner: the one place to see who is signed in and to sign out. */
+function UserMenu({ user, onSignOut }: { user: AuthUser | null; onSignOut: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function onDown(e: MouseEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  if (!user) return null;
+  const initial = (user.full_name || user.username).trim().charAt(0).toUpperCase() || "?";
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="Account menu"
+        className="flex items-center gap-2 pl-1 pr-2 py-1 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-muted)]"
+      >
+        <span
+          className="w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-bold inline-flex items-center justify-center shrink-0"
+          style={user.avatar_color ? { backgroundColor: user.avatar_color } : undefined}
+        >
+          {initial}
+        </span>
+        <span className="hidden sm:block text-sm font-medium max-w-[10rem] truncate">{user.full_name || user.username}</span>
+        <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+      </button>
+
+      {open && (
+        <div role="menu" className="absolute right-0 mt-2 w-64 cc-card shadow-xl p-1.5 z-50">
+          <div className="px-2.5 py-2 border-b border-[var(--border-subtle)] mb-1">
+            <div className="text-sm font-semibold truncate">{user.full_name || user.username}</div>
+            <div className="text-xs text-[var(--text-muted)] truncate">@{user.username}</div>
+            {user.email && <div className="text-xs text-[var(--text-muted)] truncate">{user.email}</div>}
+          </div>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              onSignOut();
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-sm hover:bg-[var(--bg-muted)]"
+          >
+            <LogOut className="w-4 h-4" />
+            Sign out
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -424,7 +493,9 @@ function ProjectSwitcher({
   activeProjectId,
   onSelect,
   onCreate,
+  compact = false,
 }: {
+  compact?: boolean;
   projects: ProjectSummary[];
   activeProjectId: string | null;
   onSelect: (id: string) => void;
@@ -457,22 +528,29 @@ function ProjectSwitcher({
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="w-full flex items-center gap-2.5 p-2 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-muted)] transition text-left"
+        title={compact ? active?.name || "Select a project" : undefined}
+        className={`w-full flex items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-muted)] transition text-left ${
+          compact ? "justify-center p-1.5" : "p-2"
+        }`}
       >
         {active ? (
           <ProjectAvatar project={active} />
         ) : (
           <span className="w-7 h-7 rounded-lg bg-[var(--bg-muted)] shrink-0" />
         )}
-        <span className="min-w-0 flex-1">
-          <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">Project</span>
-          <span className="block text-sm font-semibold truncate">{active?.name || (projects.length ? "Select a project" : "No projects yet")}</span>
-        </span>
-        <ChevronsUpDown className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+        {!compact && (
+          <>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">Project</span>
+              <span className="block text-sm font-semibold truncate">{active?.name || (projects.length ? "Select a project" : "No projects yet")}</span>
+            </span>
+            <ChevronsUpDown className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+          </>
+        )}
       </button>
 
       {open && (
-        <div className="absolute left-0 right-0 mt-1.5 z-50 cc-card shadow-xl p-1.5">
+        <div className={`absolute left-0 mt-1.5 z-50 cc-card shadow-xl p-1.5 ${compact ? "w-64" : "right-0"}`}>
           <div className="px-2 pt-1 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
             Your projects
           </div>

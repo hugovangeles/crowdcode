@@ -55,11 +55,33 @@ class OrgOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class RepoConnectRequest(BaseModel):
+    provider: str = "local_git"  # local_git (managed) | github | git (any https/ssh remote) | local_path
+    repo_name: str = ""  # derived from the URL / folder when empty
+    remote_url: str = ""
+    local_path: str = ""
+    clone_path: str = ""  # optional: where to clone a remote on the backend machine (dev servers only)
+    create_repo: bool = False  # local_path only: git init a new repository in that (new/empty/non-git) folder
+    default_branch: str = "main"  # "" = the repository's own default branch
+    access_token: str = ""
+    webhook_secret: str = ""
+
+
 class ProjectCreateRequest(BaseModel):
-    organization_id: uuid.UUID
+    organization_id: uuid.UUID | None = None  # None = the user's own workspace
     name: str = Field(min_length=2, max_length=180)
     description: str = ""
     canonical_branch: str = "main"
+    # Connect the repository in the same request: if it fails, no project is created.
+    repository: RepoConnectRequest | None = None
+
+
+class LocalRepoInspectRequest(BaseModel):
+    local_path: str
+
+
+class LocalBrowseRequest(BaseModel):
+    path: str = ""
 
 
 class ProjectUpdateRequest(BaseModel):
@@ -73,6 +95,7 @@ class ProjectUpdateRequest(BaseModel):
     require_ai_review_gate: bool | None = None
     preferred_llm_provider: str | None = None
     preferred_coding_agent: str | None = None
+    auto_merge: bool | None = None
     conflict_sensitivity: str | None = Field(default=None, pattern="^(strict|balanced|quiet)$")
     ai_budget_per_intent_ntd: float | None = Field(default=None, ge=0, le=100000)
     usd_to_ntd_rate: float | None = Field(default=None, gt=0, le=1000)

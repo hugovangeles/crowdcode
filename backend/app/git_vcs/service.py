@@ -261,6 +261,11 @@ def ensure_project_repository(
 
     repo_path = Path(repo.local_path)
     if not (repo_path / ".git").exists():
+        if repo.provider == "local_path":
+            # The user's own folder moved or was deleted: never plant a starter repo in its place.
+            logger.warning("Local repository folder is missing: %s", repo_path)
+            repo.is_connected = False
+            return repo
         _init_local_repo(repo_path, project_name, repo.default_branch or default_branch)
     return repo
 
@@ -278,8 +283,17 @@ def connect_repository(
     access_token: str = "",
     webhook_secret: str = "",
     local_path: str = "",
+    clone_path: str = "",
+    create_repo: bool = False,
 ) -> Repository:
+    """Connect the project's repository. `default_branch` may be "" to use the repository's own default.
+
+    `clone_path` (dev servers only) picks where on this machine a remote is cloned; by default it goes
+    under the managed repos folder. Either way the agent works on a checkout on the backend machine.
+    """
     if provider == "local_path":
+        if create_repo:
+            local_path = str(create_local_repository(local_path, default_branch, project_name))
         return _connect_existing_local_folder(
             db,
             project_id=project_id,
@@ -287,9 +301,15 @@ def connect_repository(
             local_path=local_path,
             default_branch=default_branch,
         )
+    if provider == "github":
+        repo_name, parsed_url = parse_github_reference(repo_name)
+        remote_url = remote_url or parsed_url
     remote_url = validate_remote_url(remote_url)
-    if provider == "github" and "/" not in repo_name:
-        raise ValueError("GitHub repo_name must be 'owner/name'")
+    if provider == "git" and not repo_name.strip():
+        repo_name = "/".join(re.split(r"[/:]", re.sub(r"\.git$", "", remote_url.rstrip("/")))[-2:])
+    if provider == "local_git" and not repo_name.strip():
+        repo_name = f"crowdcode/{project_slug}"
+    target_dir = _validate_clone_path(clone_path) if clone_path.strip() else None
     if provider == "github" and access_token:
         verify_github_write_access(access_token, repo_name)
     repo = ensure_project_repository(
@@ -297,7 +317,7 @@ def connect_repository(
         project_id=project_id,
         project_slug=project_slug,
         project_name=project_name,
-        default_branch=default_branch,
+        default_branch=default_branch or "main",
     )
     conn = db.query(RepositoryConnection).filter(RepositoryConnection.repository_id == repo.id).first()
     if not conn:
@@ -310,14 +330,15 @@ def connect_repository(
 
     repo.provider = provider
     repo.repo_name = repo_name
-    repo.default_branch = default_branch
-    repo.protected_branches = [default_branch]
     if provider == "github" and not remote_url:
         remote_url = f"https://github.com/{repo_name}.git"
 
     if remote_url and remote_url != repo.remote_url:
         token = access_token or repo_token(db, repo)
-        clone_dir = Path(get_settings().managed_repos_dir) / f"{project_slug}-{str(project_id)[:8]}-remote-{uuid.uuid4().hex[:6]}"
+        clone_dir = target_dir or (
+            Path(get_settings().managed_repos_dir) / f"{project_slug}-{str(project_id)[:8]}-remote-{uuid.uuid4().hex[:6]}"
+        )
+        clone_dir.parent.mkdir(parents=True, exist_ok=True)
         fetch_url = _https_with_user(remote_url) if token else remote_url
         try:
             _run_git(clone_dir.parent, ["clone", fetch_url, str(clone_dir)], timeout=300, token=token)
@@ -325,22 +346,18 @@ def connect_repository(
             shutil.rmtree(clone_dir, ignore_errors=True)
             conn.status = "error"
             raise ValueError(f"Could not clone remote repository: {exc}") from exc
-        has_commits = True
         try:
-            _run_git(clone_dir, ["rev-parse", "HEAD"])
-        except GitOperationError:
-            has_commits = False
-        if not has_commits:
-            # Empty remote: create the starter codebase and publish the protected branch once.
-            _seed_starter_repo(clone_dir, project_name)
-            _run_git(clone_dir, ["checkout", "-b", default_branch])
-            _run_git(clone_dir, ["add", "."])
-            _run_git(clone_dir, ["commit", "-m", "chore: initialize CrowdCode managed repository"])
-            _run_git(clone_dir, ["push", "-u", "origin", default_branch], timeout=300, token=token)
-        else:
-            _run_git(clone_dir, ["checkout", default_branch])
+            default_branch = _checkout_cloned_branch(clone_dir, default_branch, project_name, token)
+        except (GitOperationError, ValueError) as exc:
+            shutil.rmtree(clone_dir, ignore_errors=True)
+            conn.status = "error"
+            raise ValueError(str(exc)) from exc
         repo.remote_url = remote_url
         repo.local_path = str(clone_dir)
+
+    default_branch = default_branch or repo.default_branch or "main"
+    repo.default_branch = default_branch
+    repo.protected_branches = [default_branch]
 
     repo.last_synced_at = datetime.now(UTC)
     if provider == "local_git" or (remote_url and (access_token or repo_token(db, repo) or not remote_url.startswith("https://"))):
@@ -374,19 +391,168 @@ def verify_github_write_access(token: str, repo_name: str) -> None:
         )
 
 
-def _connect_existing_local_folder(
-    db: Session,
-    *,
-    project_id: uuid.UUID,
-    repo_name: str,
-    local_path: str,
-    default_branch: str,
-) -> Repository:
-    """Use a git repository that already exists on this machine as the project's repository.
+_GITHUB_REF = re.compile(
+    r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)?"
+    r"(?P<owner>[A-Za-z0-9_.\-]+)/(?P<name>[A-Za-z0-9_.\-]+?)(?:\.git)?/?$"
+)
 
-    The Central Coding Agent works in its own worktrees and merges into `default_branch` of
-    this folder, so the folder must be a clean git repository with that branch.
+
+def parse_github_reference(value: str) -> tuple[str, str]:
+    """Accept owner/name or a GitHub https/ssh URL. Returns (owner/name, remote URL or "")."""
+    raw = value.strip()
+    m = _GITHUB_REF.match(raw)
+    if not m:
+        raise ValueError("Enter a GitHub repository as owner/name or https://github.com/owner/name")
+    name = f"{m.group('owner')}/{m.group('name')}"
+    if raw.startswith("git@") or raw.startswith("ssh://"):
+        return name, f"git@github.com:{name}.git"
+    return name, ""
+
+
+def _validate_clone_path(clone_path: str) -> Path:
+    """Where to clone a remote on this machine: absolute, parent exists, target missing or empty."""
+    if not get_settings().allow_local_git_remotes:
+        raise ValueError("Choosing a clone folder is disabled on this server (production mode)")
+    path = Path(clone_path.strip()).expanduser()
+    if not path.is_absolute():
+        raise ValueError("The clone folder must be an absolute path, e.g. /Users/you/code/my-app")
+    path = path.resolve()
+    if not path.parent.is_dir():
+        raise ValueError(f"Parent folder not found: {path.parent}")
+    if path.exists() and (not path.is_dir() or any(path.iterdir())):
+        raise ValueError(f"{path} already exists and is not empty. Pick a new folder, or use Local folder instead.")
+    return path
+
+
+def _checkout_cloned_branch(clone_dir: Path, default_branch: str, project_name: str, token: str) -> str:
+    """Check out the protected branch in a fresh clone; seed and publish it if the remote is empty."""
+    try:
+        _run_git(clone_dir, ["rev-parse", "HEAD"])
+        has_commits = True
+    except GitOperationError:
+        has_commits = False
+    if not has_commits:
+        # Empty remote: create the starter codebase and publish the protected branch once.
+        branch = default_branch or "main"
+        _seed_starter_repo(clone_dir, project_name)
+        _run_git(clone_dir, ["checkout", "-b", branch])
+        _run_git(clone_dir, ["add", "."])
+        _run_git(clone_dir, ["commit", "-m", "chore: initialize CrowdCode managed repository"])
+        _run_git(clone_dir, ["push", "-u", "origin", branch], timeout=300, token=token)
+        return branch
+    if not default_branch:
+        return _run_git(clone_dir, ["rev-parse", "--abbrev-ref", "HEAD"])
+    if _run_git(clone_dir, ["branch", "--list", default_branch]):
+        _run_git(clone_dir, ["checkout", default_branch])
+        return default_branch
+    remote = _run_git(clone_dir, ["branch", "-r", "--format=%(refname:short)"]).splitlines()
+    if f"origin/{default_branch}" not in remote:
+        names = sorted(r.removeprefix("origin/") for r in remote if r != "origin/HEAD" and r.startswith("origin/"))
+        raise ValueError(f"Branch '{default_branch}' does not exist in the remote. Branches: {', '.join(names) or 'none'}")
+    _run_git(clone_dir, ["checkout", "-b", default_branch, f"origin/{default_branch}"])
+    return default_branch
+
+
+def _require_local_fs_access() -> None:
+    if not get_settings().allow_local_git_remotes:
+        raise ValueError("Local folders are disabled on this server (production mode)")
+
+
+def browse_local_folders(path: str = "") -> dict[str, Any]:
+    """List the sub-folders of a folder on this machine, for the folder picker (dev servers only)."""
+    _require_local_fs_access()
+    target = Path(path.strip()).expanduser() if path.strip() else Path.home()
+    if not target.is_absolute():
+        raise ValueError("The path must be absolute")
+    target = target.resolve()
+    if not target.is_dir():
+        raise ValueError(f"Folder not found: {target}")
+    entries: list[dict[str, Any]] = []
+    try:
+        children = sorted(target.iterdir(), key=lambda c: c.name.lower())
+    except PermissionError as exc:
+        raise ValueError(f"No permission to read {target}") from exc
+    for child in children:
+        if child.name.startswith("."):
+            continue
+        with contextlib.suppress(OSError):
+            if child.is_dir():
+                entries.append({"name": child.name, "path": str(child), "is_git": (child / ".git").exists()})
+        if len(entries) >= 500:
+            break
+    return {
+        "path": str(target),
+        "parent": str(target.parent) if target.parent != target else None,
+        "home": str(Path.home()),
+        "is_git": (target / ".git").exists(),
+        "entries": entries,
+    }
+
+
+def describe_new_repo_target(local_path: str) -> dict[str, Any]:
+    """What creating a new repository at this path would do. Raises ValueError when it is not possible."""
+    _require_local_fs_access()
+    raw = local_path.strip()
+    if not raw:
+        raise ValueError("Enter or pick a folder")
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ValueError("The path must be absolute, e.g. /Users/you/code/my-app")
+    path = path.resolve()
+    if path.exists() and not path.is_dir():
+        raise ValueError(f"{path} is a file, not a folder")
+    if not path.exists() and not path.parent.is_dir():
+        raise ValueError(f"Parent folder not found: {path.parent}")
+    if path == Path.home() or path == Path(path.anchor):
+        raise ValueError("Pick a project folder, not your home or the disk root")
+    if (path / ".git").exists():
+        try:
+            _run_git(path, ["rev-parse", "HEAD"])
+        except GitOperationError:
+            return {"path": str(path), "exists": True, "existing_files": _count_files(path), "is_git": True}
+        raise ValueError(f"{path} is already a git repository. Use it as is.")
+    return {"path": str(path), "exists": path.exists(), "existing_files": _count_files(path) if path.exists() else 0, "is_git": False}
+
+
+def _count_files(path: Path, limit: int = 10000) -> int:
+    n = 0
+    for _root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        n += len(files)
+        if n >= limit:
+            break
+    return n
+
+
+def create_local_repository(local_path: str, default_branch: str, project_name: str) -> Path:
+    """`git init` a new repository in a new, empty or not-yet-git folder and make the first commit.
+
+    Existing files become the first commit (respecting any .gitignore); an empty folder gets a README.
     """
+    info = describe_new_repo_target(local_path)
+    path = Path(info["path"])
+    branch = default_branch or "main"
+    created_dir = not path.exists()
+    path.mkdir(parents=False, exist_ok=True)
+    try:
+        if not info["is_git"]:
+            _run_git(path, ["init"])
+        _run_git(path, ["symbolic-ref", "HEAD", f"refs/heads/{branch}"])
+        if info["existing_files"] == 0:
+            (path / "README.md").write_text(f"# {project_name}\n", encoding="utf-8")
+        _run_git(path, ["add", "-A"])
+        _run_git(path, ["commit", "-m", "chore: initial commit (created by CrowdCode)"])
+    except GitOperationError as exc:
+        if created_dir:
+            shutil.rmtree(path, ignore_errors=True)
+        elif not info["is_git"]:
+            shutil.rmtree(path / ".git", ignore_errors=True)
+        raise ValueError(f"Could not create the repository: {exc}") from exc
+    return path
+
+
+def inspect_local_repository(local_path: str) -> dict[str, Any]:
+    """Check a folder on this machine before using it as a project repository (no side effects)."""
     if not get_settings().allow_local_git_remotes:
         raise ValueError("Connecting a local folder is disabled on this server (production mode)")
     raw = local_path.strip()
@@ -404,12 +570,46 @@ def _connect_existing_local_folder(
         _run_git(path, ["rev-parse", "HEAD"])
     except GitOperationError as exc:
         raise ValueError("The repository has no commits yet. Make an initial commit first.") from exc
-    if not _run_git(path, ["branch", "--list", default_branch]):
-        raise ValueError(f"Branch '{default_branch}' does not exist in {path}")
-    if _run_git(path, ["status", "--porcelain"]):
+    branches = [b for b in _run_git(path, ["branch", "--format=%(refname:short)"]).splitlines() if b]
+    current = _run_git(path, ["rev-parse", "--abbrev-ref", "HEAD"])
+    dirty = [line for line in _run_git(path, ["status", "--porcelain"]).splitlines() if line]
+    origin = ""
+    with contextlib.suppress(GitOperationError):
+        origin = _run_git(path, ["config", "--get", "remote.origin.url"])
+    return {
+        "path": str(path),
+        "name": path.name,
+        "branches": branches,
+        "current_branch": current,
+        "uncommitted_changes": len(dirty),
+        "origin_url": origin,
+    }
+
+
+def _connect_existing_local_folder(
+    db: Session,
+    *,
+    project_id: uuid.UUID,
+    repo_name: str,
+    local_path: str,
+    default_branch: str,
+) -> Repository:
+    """Use a git repository that already exists on this machine as the project's repository.
+
+    The Central Coding Agent works in its own worktrees and merges into `default_branch` of
+    this folder, so the folder must be a clean git repository with that branch.
+    """
+    info = inspect_local_repository(local_path)
+    path = Path(info["path"])
+    default_branch = default_branch or info["current_branch"]
+    if default_branch not in info["branches"]:
         raise ValueError(
-            "The folder has uncommitted changes. Commit or stash them first: the agent checks out and "
-            f"merges into '{default_branch}' in this folder."
+            f"Branch '{default_branch}' does not exist in {path}. Branches: {', '.join(info['branches'])}"
+        )
+    if info["uncommitted_changes"]:
+        raise ValueError(
+            f"The folder has {info['uncommitted_changes']} uncommitted change(s). Commit or stash them first: "
+            f"the agent checks out and merges into '{default_branch}' in this folder."
         )
 
     repo = db.query(Repository).filter(Repository.project_id == project_id).first()

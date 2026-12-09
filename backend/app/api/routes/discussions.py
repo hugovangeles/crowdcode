@@ -5,13 +5,13 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.agent_platform.registry import resolve_agent
+from app.agent_platform.registry import effective_llm_choice, resolve_agent
 from app.ai.orchestrator import generate_facilitator_reply
 from app.api.deps import get_current_user, get_project_with_roles
 from app.core.database import get_db
 from app.models.conflict import Conflict, DiscussionMessage, DiscussionParticipant, DiscussionRoom
 from app.models.consensus import ProposalOption, ResolutionProposal
-from app.models.identity import ProjectSettings, User
+from app.models.identity import User
 from app.models.platform import IntegrationConfig
 from app.services.ai_usage import record_ai_usage
 from app.services.audit import record_audit
@@ -178,13 +178,12 @@ def post_message(
             if proposals
             else []
         )
-        settings = db.query(ProjectSettings).filter(ProjectSettings.project_id == room.project_id).first()
         configs = db.query(IntegrationConfig).filter(IntegrationConfig.project_id == room.project_id).all()
         sender_names = {
             u.id: u.full_name or u.username
             for u in db.query(User).filter(User.id.in_({m.sender_id for m in all_msgs if m.sender_id})).all()
         }
-        provider = settings.preferred_llm_provider if settings else "local_dev"
+        provider = effective_llm_choice(db, room.project_id)
         fac_res = generate_facilitator_reply(
             room.title,
             [

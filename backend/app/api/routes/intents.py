@@ -306,6 +306,12 @@ def approve_non_conflicting_intent(
         current_user,
         required_roles={"project_admin", "product_owner"},
     )
+    return approve_intent_record(db, intent, current_user, roles)
+
+
+def approve_intent_record(db: Session, intent: Intent, current_user: User, roles: list[str], reason: str = "") -> dict:
+    """The approval itself, after the caller checked who may approve (a PO/admin click, or the project's auto-merge
+    setting for agent-session changes)."""
     if intent.status == "Conflict Detected":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -321,7 +327,7 @@ def approve_non_conflicting_intent(
         related_intent_ids=[str(intent.id)],
         final_agreed_behavior=intent.normalized_description or intent.original_prompt,
         rejected_alternatives=[],
-        reasons="Non-conflicting Ready intent approved by Product Owner / Admin",
+        reasons=reason or "Non-conflicting Ready intent approved by Product Owner / Admin",
         risks_accepted=[],
         approvers=[{"user_id": str(current_user.id), "username": current_user.username, "role": ",".join(roles)}],
         acceptance_criteria=intent.acceptance_criteria,

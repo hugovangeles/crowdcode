@@ -32,6 +32,7 @@ from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.agent_platform.registry import effective_llm_choice
 from app.agents.coding_agents import ADAPTER_REGISTRY, AgentExecutionError, AgentRunReport
 from app.ai.orchestrator import review_code_changes
 from app.ai.providers import LLMResult, mark_fallback
@@ -164,6 +165,7 @@ def _decision_dict(decision: Decision) -> dict[str, Any]:
         "final_agreed_behavior": decision.final_agreed_behavior,
         "acceptance_criteria": decision.acceptance_criteria,
         "risks_accepted": decision.risks_accepted,
+        "related_intent_ids": decision.related_intent_ids,
     }
 
 
@@ -214,7 +216,13 @@ def enqueue_decision_task(
 
     settings = db.query(ProjectSettings).filter(ProjectSettings.project_id == decision.project_id).first()
     exec_mode = settings.execution_mode if settings else "strict_sequential"
-    agent_id = settings.preferred_coding_agent if settings else "local_workspace_agent"
+    agent_id = settings.preferred_coding_agent if settings else get_settings().default_coding_agent
+    if agent_id not in ADAPTER_REGISTRY:
+        agent_id = "opencode"  # agents that were removed (Claude Code, Codex, Gemini CLI)
+    from app.services.agent_session import handed_off_session_for
+
+    if handed_off_session_for(db, decision.related_intent_ids or []) is not None:
+        agent_id = "agent_session"  # the code was already written and reviewed in an agent session
 
     task = ExecutionTask(
         project_id=decision.project_id,
@@ -558,9 +566,14 @@ def run_execution_task(
 
     settings = db.query(ProjectSettings).filter(ProjectSettings.project_id == project.id).first()
     configs = db.query(IntegrationConfig).filter(IntegrationConfig.project_id == project.id).all()
-    provider = settings.preferred_llm_provider if settings else "local_dev"
-    adapter = ADAPTER_REGISTRY.get(task.assigned_agent) or ADAPTER_REGISTRY["local_workspace_agent"]
+    provider = effective_llm_choice(db, project.id)
+    adapter = ADAPTER_REGISTRY.get(task.assigned_agent) or ADAPTER_REGISTRY["opencode"]
     health = adapter.health_check(configs)
+    if health.status != "available" and adapter.agent_id == "opencode":
+        # opencode is the central coding agent; CrowdCode's own runtime is the fallback, and says so.
+        _log_step(db, task.id, "agent_fallback", f"CrowdCode Agent unavailable ({health.reason}); the built-in fallback agent does this task", "WARN")
+        adapter = ADAPTER_REGISTRY["local_workspace_agent"]
+        health = adapter.health_check(configs)
     if health.status != "available":
         return _fail_task(db, task, "agent_unavailable", f"{adapter.display_name} unavailable: {health.reason}")
 
@@ -781,6 +794,8 @@ def run_execution_task(
         task.progress = 90
         _set_intents(db, task, "Validating")
         _log_step(db, task.id, "reviewing", f"All blocking checks passed; PR #{pr.pr_number} awaits human approval")
+        if _auto_merge_pr(db, task, pr):
+            return task
         notify_project_members(
             db,
             project_id=project.id,
@@ -840,6 +855,34 @@ def recover_stale_tasks(db: Session, *, startup: bool = False) -> list[Execution
 # ---------------------------------------------------------------------------
 # Pull requests and merge gate
 # ---------------------------------------------------------------------------
+
+
+def _auto_merge_pr(db: Session, task: ExecutionTask, pr: PullRequest) -> bool:
+    """Projects on auto-merge (the default) skip the human click: the project's setting is the approval, and the
+    merge gate (integrate latest main, re-validate) still runs in full. Returns True when it merged."""
+    from app.services.agent_session import _auto_merge_on, after_failed_ship
+
+    if task.assigned_agent != "agent_session" or not _auto_merge_on(db, task.project_id):
+        return False  # only changes made (and seen) in an agent session ship by themselves
+    user = db.query(User).filter(User.id == task.contributor_id).first()
+    if user is None:
+        return False
+    pr.human_approved_by = [*(pr.human_approved_by or []), "crowdcode-auto-merge"]
+    pr.status = "Approved"
+    _log_step(db, task.id, "merge_gate", "Auto-merge is on for this project: merging without a manual approval")
+    try:
+        res = merge_pull_request(db, pr=pr, user=user)
+    except (PermissionError, ValueError) as exc:
+        task.status = "Requires Human Input"
+        task.current_stage = "auto_merge_blocked"
+        task.error_details = str(exc)[:1000]
+        _log_step(db, task.id, "merge_gate", f"Auto-merge stopped: {exc}", "ERROR")
+        after_failed_ship(db, task)
+        return False
+    if not res.get("merged"):
+        after_failed_ship(db, task)
+        return False
+    return True
 
 
 def approve_pull_request(db: Session, *, pr: PullRequest, user: User) -> PullRequest:
@@ -1012,6 +1055,12 @@ def merge_pull_request(db: Session, *, pr: PullRequest, user: User) -> dict[str,
     task.completed_at = _now()
     _log_step(db, task.id, "merged", f"Merged PR #{pr.pr_number} into {pr.target_branch} ({merge_sha[:8]})")
     _set_intents(db, task, "Completed")
+    try:
+        from app.services.agent_session import after_merge
+
+        after_merge(db, task)  # the session goes on from the new main
+    except Exception:  # noqa: BLE001 - the merge itself succeeded
+        logger.exception("Could not move the agent session onto the new main")
 
     changed_files = [c.file_path for c in db.query(CodeChange).filter(CodeChange.task_id == task.id).all()]
 

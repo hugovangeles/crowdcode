@@ -73,6 +73,13 @@ class ExecutionWorker:
                 if task.status == "Blocked" and previous == "Blocked":
                     db.rollback()  # still waiting; don't rewrite the row every poll
                     continue
+                if task.status in {"Failed", "Requires Human Input"}:
+                    try:
+                        from app.services.agent_session import after_failed_ship
+
+                        after_failed_ship(db, task)  # auto-merge: give the session back with the reason
+                    except Exception:  # noqa: BLE001
+                        logger.exception("Could not hand the session back after a failed run")
                 db.commit()
                 if task.status != "Blocked":
                     self.processed += 1

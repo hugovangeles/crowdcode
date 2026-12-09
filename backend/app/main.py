@@ -14,14 +14,17 @@ from app.api.routes import (
     execution,
     git_prs,
     intents,
+    invites,
     orgs_projects,
     platform,
     project_state,
+    sessions,
     tutorial,
 )
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.security import decode_access_token
+from app.services.claims import drift_watcher
 from app.services.realtime import ws_manager
 from app.services.worker import execution_worker
 
@@ -34,8 +37,13 @@ async def lifespan(_app: FastAPI):
     ws_manager.bind_loop(asyncio.get_running_loop())
     if settings.execution_worker_enabled:
         execution_worker.start()
+        drift_watcher.start()
     yield
+    drift_watcher.stop()
     execution_worker.stop()
+    from app.services.opencode_session import shutdown_all
+
+    shutdown_all()  # the per-project opencode servers would otherwise outlive a reload
 
 
 app = FastAPI(
@@ -66,7 +74,9 @@ app.include_router(execution.router, prefix=prefix)
 app.include_router(git_prs.router, prefix=prefix)
 app.include_router(platform.router, prefix=prefix)
 app.include_router(agent_platform.router, prefix=prefix)
+app.include_router(sessions.router, prefix=prefix)
 app.include_router(tutorial.router, prefix=prefix)
+app.include_router(invites.router, prefix=prefix)
 
 
 @app.get("/health")
@@ -81,6 +91,7 @@ def health():
             "processed": execution_worker.processed,
             "last_error": execution_worker.last_error,
         },
+        "drift_watcher": {"running": drift_watcher.running, "ticks": drift_watcher.ticks, "last_error": drift_watcher.last_error},
     }
 
 

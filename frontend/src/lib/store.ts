@@ -23,6 +23,9 @@ interface AppState {
   /** Project of the learner's running tutorial, if any. */
   tutorialProjectId: string | null;
   tutorialMinimized: boolean;
+  /** Desktop sidebar shows icons only. */
+  sidebarCollapsed: boolean;
+  setSidebarCollapsed: (v: boolean) => void;
   setTutorialPrefill: (text: string | null) => void;
   setTutorialProjectId: (id: string | null) => void;
   setTutorialMinimized: (v: boolean) => void;
@@ -46,6 +49,8 @@ export const useAppStore = create<AppState>()(
       tutorialPrefill: null,
       tutorialProjectId: null,
       tutorialMinimized: false,
+      sidebarCollapsed: false,
+      setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
       setTutorialPrefill: (tutorialPrefill) => set({ tutorialPrefill }),
       setTutorialProjectId: (tutorialProjectId) => set({ tutorialProjectId }),
       setTutorialMinimized: (tutorialMinimized) => set({ tutorialMinimized }),
@@ -66,6 +71,7 @@ export const useAppStore = create<AppState>()(
         activeProjectId: state.activeProjectId,
         theme: state.theme,
         tutorialMinimized: state.tutorialMinimized,
+        sidebarCollapsed: state.sidebarCollapsed,
       }),
     }
   )

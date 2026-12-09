@@ -1,14 +1,16 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_project_with_roles
 from app.core.database import get_db
 from app.git_vcs.service import (
+    browse_local_folders,
     connect_repository,
+    describe_new_repo_target,
     ensure_project_repository,
+    inspect_local_repository,
     list_repo_branches,
     list_repo_commits,
     list_repo_files,
@@ -17,20 +19,11 @@ from app.git_vcs.service import (
 from app.models.execution import CodeChange, PullRequest, ValidationResult, ValidationRun
 from app.models.identity import User
 from app.models.repository import RepositoryConnection
+from app.schemas.identity import LocalBrowseRequest, LocalRepoInspectRequest, RepoConnectRequest
 from app.services.audit import record_audit
 from app.services.execution_engine import approve_pull_request, merge_pull_request
 
 router = APIRouter(tags=["Git & Pull Requests"])
-
-
-class RepoConnectRequest(BaseModel):
-    provider: str = "local_git"  # local_git (managed) | github | git (any https/ssh remote) | local_path
-    repo_name: str = Field(min_length=2)
-    remote_url: str = ""
-    local_path: str = ""
-    default_branch: str = "main"
-    access_token: str = ""
-    webhook_secret: str = ""
 
 
 def _repo_out(db: Session, repo) -> dict:
@@ -48,6 +41,30 @@ def _repo_out(db: Session, repo) -> dict:
         "has_token": bool(conn and conn.access_token_encrypted),
         "last_synced_at": repo.last_synced_at.isoformat() if repo.last_synced_at else None,
     }
+
+
+@router.post("/repositories/inspect-local")
+def inspect_local_repo(body: LocalRepoInspectRequest, current_user: User = Depends(get_current_user)):
+    """Validate a folder on the backend machine before it is used as a project repository."""
+    try:
+        return {"ok": True, **inspect_local_repository(body.local_path)}
+    except ValueError as exc:
+        result: dict = {"ok": False, "error": str(exc)}
+    # Not usable as is: say whether a new repository could be created there instead.
+    try:
+        result["new_repo"] = describe_new_repo_target(body.local_path)
+    except ValueError:
+        result["new_repo"] = None
+    return result
+
+
+@router.post("/local-folders/browse")
+def browse_local(body: LocalBrowseRequest, current_user: User = Depends(get_current_user)):
+    """Folder picker for the machine running the backend (and the agent). Dev servers only."""
+    try:
+        return browse_local_folders(body.path)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post("/projects/{project_id}/repository/connect")
@@ -76,6 +93,8 @@ def connect_project_repo(
             access_token=body.access_token,
             webhook_secret=body.webhook_secret,
             local_path=body.local_path,
+            clone_path=body.clone_path,
+            create_repo=body.create_repo,
         )
     except ValueError as exc:
         db.rollback()

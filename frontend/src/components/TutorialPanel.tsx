@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, ChevronDown, GraduationCap, Loader2, Play, Sparkles, Wand2, X } from "lucide-react";
@@ -100,7 +100,6 @@ const TONE: Record<string, string> = {
 export function TutorialPanel() {
   const qc = useQueryClient();
   const router = useRouter();
-  const pathname = usePathname();
   const token = useAppStore((s) => s.token);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const setActiveProjectId = useAppStore((s) => s.setActiveProjectId);
@@ -168,7 +167,7 @@ export function TutorialPanel() {
   function prefill() {
     if (!t?.step.prefill) return;
     setTutorialPrefill(t.step.prefill);
-    if (pathname !== "/prompts") router.push("/prompts");
+    router.push("/prompts?tab=sessions"); // prompts are sent in Agent sessions
   }
 
   const step = t.step;

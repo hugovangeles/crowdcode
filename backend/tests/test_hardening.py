@@ -234,15 +234,18 @@ def test_fault_injection_can_be_disabled(client):  # noqa: F811
         settings.allow_fault_injection = True
 
 
-def test_external_cli_agent_runs_in_worktree_with_scrubbed_env(client, monkeypatch, tmp_path):  # noqa: F811
+def test_opencode_agent_runs_in_worktree_with_scrubbed_env(client, monkeypatch, tmp_path):  # noqa: F811
+    """opencode is the central coding agent: it runs in the task worktree, gets the Integrations key and model, nothing else."""
     ben = _login(client, "ben")
     pid = _new_project(client, ben, "CLI Agent Lab")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    stub = bin_dir / "claude"
+    stub = bin_dir / "opencode"
     stub.write_text(
         "#!/bin/sh\n"
         '[ -n "$SECRET_KEY" ] && { echo "leaked SECRET_KEY" >&2; exit 3; }\n'
+        '[ "$OPENAI_API_KEY" = "sk-integration-123" ] || { echo "no integration key" >&2; exit 4; }\n'
+        'echo "args: $*" | grep -q -- "--model openai/gpt-6.2-sol" || { echo "no model flag: $*" >&2; exit 5; }\n'
         "mkdir -p src tests\n"
         "printf 'def feature():\\n    return 42\\n' > src/cli_feature.py\n"
         "printf 'import sys\\nfrom pathlib import Path\\nsys.path.insert(0, str(Path(__file__).resolve().parents[1]))\\n"
@@ -253,12 +256,15 @@ def test_external_cli_agent_runs_in_worktree_with_scrubbed_env(client, monkeypat
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("SECRET_KEY", os.environ.get("SECRET_KEY", "x"))
-    monkeypatch.setattr(get_settings(), "claude_code_command", "claude -p {prompt}")
+    monkeypatch.setattr(get_settings(), "opencode_compat_enabled", False)  # no opencode config on the test host
+    client.post(f"/api/v1/projects/{pid}/integrations", headers=_auth(ben), json={
+        "provider_type": "llm", "provider_name": "openai", "secret_value": "sk-integration-123", "config_public": {"model": "gpt-6.2-sol"}})
 
     caps = client.get("/api/v1/agents/capabilities", headers=_auth(ben)).json()
-    assert next(c for c in caps if c["id"] == "claude_code")["status"] == "available"
+    assert next(c for c in caps if c["id"] == "opencode")["status"] == "available"
+    assert not {"claude_code", "openai_codex", "gemini_cli"} & {c["id"] for c in caps}
 
-    client.patch(f"/api/v1/projects/{pid}", headers=_auth(ben), json={"preferred_coding_agent": "claude_code"})
+    client.patch(f"/api/v1/projects/{pid}", headers=_auth(ben), json={"preferred_coding_agent": "opencode"})
     dec_id = _approved_decision(client, ben, pid)
     task = _run_to_pr(client, ben, dec_id)
     assert task["status"] == "Awaiting Merge", (task["error_details"], task["logs"][-3:])
@@ -266,31 +272,35 @@ def test_external_cli_agent_runs_in_worktree_with_scrubbed_env(client, monkeypat
     assert any("stub agent done" in log["message"] for log in task["logs"])
 
 
-def test_external_cli_agent_failure_is_reported(client, monkeypatch, tmp_path):  # noqa: F811
+def test_opencode_agent_failure_is_reported(client, monkeypatch, tmp_path):  # noqa: F811
     ben = _login(client, "ben")
     pid = _new_project(client, ben, "CLI Failure Lab")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    stub = bin_dir / "codex"
+    stub = bin_dir / "opencode"
     stub.write_text("#!/bin/sh\necho 'model quota exceeded' >&2\nexit 7\n", encoding="utf-8")
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
-    client.patch(f"/api/v1/projects/{pid}", headers=_auth(ben), json={"preferred_coding_agent": "openai_codex"})
+    client.patch(f"/api/v1/projects/{pid}", headers=_auth(ben), json={"preferred_coding_agent": "opencode"})
     task = _run_to_pr(client, ben, _approved_decision(client, ben, pid))
     assert task["status"] == "Failed"
     assert task["current_stage"] == "agent_failed"
     assert "quota exceeded" in task["error_details"]
 
 
-def test_unavailable_agent_fails_honestly(client):  # noqa: F811
+def test_missing_opencode_falls_back_to_crowdcode_agent(client, monkeypatch):  # noqa: F811
+    """No opencode on the host: CrowdCode's own agent does the work and the log says why. Removed CLIs map to opencode."""
     ben = _login(client, "ben")
     pid = _new_project(client, ben, "Missing Agent Lab")
+    import shutil
+
+    real_which = shutil.which
+    monkeypatch.setattr("shutil.which", lambda name, *a, **k: None if name == "opencode" else real_which(name, *a, **k))
     client.patch(f"/api/v1/projects/{pid}", headers=_auth(ben), json={"preferred_coding_agent": "gemini_cli"})
-    if subprocess.run(["which", "gemini"], capture_output=True, check=False).returncode == 0:
-        pytest.skip("gemini CLI installed on this machine")
     task = _run_to_pr(client, ben, _approved_decision(client, ben, pid))
-    assert task["status"] == "Failed"
-    assert task["current_stage"] == "agent_unavailable"
+    assert task["assigned_agent"] == "opencode", task["assigned_agent"]
+    assert any(log["stage"] == "agent_fallback" for log in task["logs"]), task["logs"][-5:]
+    assert task["status"] == "Awaiting Merge", (task["error_details"], task["logs"][-3:])
 
 
 def test_pre_merge_integration_revalidates(client):  # noqa: F811

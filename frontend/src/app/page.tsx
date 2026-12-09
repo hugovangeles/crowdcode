@@ -1,7 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 import { AuthGate } from "@/components/AuthGate";
 import { AppShell, openNewProjectDialog, ProjectAvatar, ProjectSummary } from "@/components/AppShell";
+import { ProjectRuleCard } from "@/components/ProjectRuleCard";
 import { describeRepo } from "@/components/RepoConnectForm";
 import { StatusBadge } from "@/components/StatusBadge";
 import { TutorialStartCard } from "@/components/TutorialPanel";
@@ -30,6 +32,18 @@ type Row = Record<string, any>;
 export default function OverviewPage() {
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const wsEvents = useAppStore((s) => s.wsEvents);
+  const qc = useQueryClient();
+  const [approveError, setApproveError] = useState("");
+  async function approveIntent(intentId: string) {
+    setApproveError("");
+    try {
+      await apiFetch(`/intents/${intentId}/approve`, { method: "POST" });
+    } catch (e) {
+      setApproveError(e instanceof Error ? e.message : "Could not approve");
+    }
+    qc.invalidateQueries({ queryKey: ["intents"] });
+    qc.invalidateQueries({ queryKey: ["decisions"] });
+  }
 
   const projects = useQuery({
     queryKey: ["projects"],
@@ -77,7 +91,7 @@ export default function OverviewPage() {
 
   return (
     <AuthGate>
-      <AppShell>
+      <AppShell description="What needs your attention in this project right now.">
         {noProjects ? (
           <EmptyProjects />
         ) : (
@@ -93,7 +107,7 @@ export default function OverviewPage() {
                     <span className="w-10 h-10 rounded-xl bg-[var(--bg-muted)] shrink-0" />
                   )}
                   <div className="min-w-0">
-                    <h1 className="text-xl font-bold tracking-tight truncate">{project?.name || "Overview"}</h1>
+                    <h2 className="text-xl font-bold tracking-tight truncate">{project?.name || "Overview"}</h2>
                     <p className="text-sm text-[var(--text-muted)] mt-0.5 line-clamp-2 max-w-2xl">
                       {project?.description || "What needs attention, and where the Central Coding Agent writes code."}
                     </p>
@@ -182,10 +196,13 @@ export default function OverviewPage() {
               />
             </section>
 
+            {activeProjectId && <ProjectRuleCard projectId={activeProjectId} />}
+
             {/* Activity */}
             <section className="grid lg:grid-cols-3 gap-5">
               <div className="cc-card lg:col-span-2 flex flex-col">
-                <PanelHeader title="Recent prompts" icon={Inbox} href="/prompts" linkLabel="All prompts" />
+                <PanelHeader title="Requests" icon={Inbox} href="/prompts" linkLabel="Agent sessions" />
+                {approveError && <div className="mx-4 mb-2 text-xs text-rose-600">{approveError}</div>}
                 {(intents.data || []).length === 0 ? (
                   <div className="flex-1 py-12 flex flex-col items-center justify-center text-center gap-2">
                     <Inbox className="w-8 h-8 text-[var(--text-muted)] opacity-50" />
@@ -196,11 +213,14 @@ export default function OverviewPage() {
                   </div>
                 ) : (
                   <ul className="divide-y divide-[var(--border-subtle)]">
-                    {(intents.data || []).slice(0, 6).map((intent) => (
-                      <li key={intent.id}>
+                    {[...(intents.data || [])]
+                      .sort((a, b) => Number(b.status === "Ready") - Number(a.status === "Ready")) // waiting for approval first
+                      .slice(0, 8)
+                      .map((intent) => (
+                      <li key={intent.id} className="flex items-center">
                         <Link
                           href="/prompts"
-                          className="px-4 py-3 flex items-start gap-3 hover:bg-[var(--bg-muted)] transition"
+                          className="flex-1 min-w-0 px-4 py-3 flex items-start gap-3 hover:bg-[var(--bg-muted)] transition"
                         >
                           <span
                             className="w-7 h-7 rounded-full shrink-0 inline-flex items-center justify-center text-[11px] font-bold text-white"
@@ -217,6 +237,15 @@ export default function OverviewPage() {
                           </div>
                           <StatusBadge value={intent.status} />
                         </Link>
+                        {intent.status === "Ready" && (
+                          <button
+                            type="button"
+                            onClick={() => approveIntent(intent.id)}
+                            className="mr-4 shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                          >
+                            Approve
+                          </button>
+                        )}
                       </li>
                     ))}
                   </ul>

@@ -17,6 +17,7 @@ from app.models.intent import Intent
 from app.models.platform import AIUsageRecord, AuditLog, IntegrationConfig, Notification, WebhookEvent
 from app.models.repository import Repository, RepositoryConnection
 from app.services.audit import record_audit
+from app.services.model_catalog import SUGGESTED_MODELS
 
 router = APIRouter(tags=["Analytics, Notifications, Audit & Integrations"])
 
@@ -24,7 +25,8 @@ router = APIRouter(tags=["Analytics, Notifications, Audit & Integrations"])
 class IntegrationUpsertRequest(BaseModel):
     provider_type: str = Field(pattern="^(llm|coding_agent|vcs|calendar)$")
     provider_name: str
-    config_public: dict = Field(default_factory=dict)
+    # None keeps what is stored; a dict is merged into it (e.g. {"model": "gpt-6.2-sol"} without re-entering the key).
+    config_public: dict | None = None
     secret_value: str = ""
     is_enabled: bool = True
 
@@ -293,6 +295,9 @@ def list_integrations(
         c = stored.get((ptype, pname))
         has_secret = bool(c and c.secret_encrypted)
         masked = mask_secret(decrypt_secret(c.secret_encrypted)) if has_secret else ""
+        default_model = {"openai": settings.openai_model, "anthropic": settings.anthropic_model, "gemini": settings.gemini_model}.get(pname)
+        if default_model:
+            note = f"Model: {((c.config_public or {}).get('model') if c else '') or default_model}"
         result.append(
             {
                 "provider_type": ptype,
@@ -304,6 +309,9 @@ def list_integrations(
                 "masked_secret": masked,
                 "config_public": c.config_public if c else {},
                 "note": note,
+                "model": (((c.config_public or {}).get("model") if c else "") or default_model or ""),
+                "lists_models": pname in SUGGESTED_MODELS,
+                "suggested_models": SUGGESTED_MODELS.get(pname, []),
             }
         )
     return result
@@ -338,7 +346,8 @@ def upsert_integration(
             provider_name=body.provider_name,
         )
         db.add(cfg)
-    cfg.config_public = body.config_public
+    if body.config_public is not None:
+        cfg.config_public = {**(cfg.config_public or {}), **body.config_public}
     cfg.is_enabled = body.is_enabled
     if body.secret_value:
         cfg.secret_encrypted = encrypt_secret(body.secret_value.strip())
@@ -355,6 +364,37 @@ def upsert_integration(
     db.commit()
     return {"status": cfg.status, "provider_name": cfg.provider_name, "is_enabled": cfg.is_enabled}
 
+
+
+@router.get("/projects/{project_id}/integrations/{provider_name}/models")
+def list_provider_models(
+    project_id: uuid.UUID,
+    provider_name: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The models the saved key can call, as the provider reports them."""
+    from app.services.model_catalog import ModelListError, provider_models
+
+    get_project_with_roles(db, project_id, current_user)
+    try:
+        return {"models": provider_models(db, project_id, provider_name), "error": ""}
+    except (ModelListError, OSError) as exc:
+        return {"models": [], "error": str(exc)}
+
+
+@router.post("/projects/{project_id}/integrations/{provider_name}/test")
+def test_integration(
+    project_id: uuid.UUID,
+    provider_name: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """One tiny request with the saved key and model, so the UI can say whether it really works."""
+    from app.services.model_catalog import test_provider
+
+    get_project_with_roles(db, project_id, current_user)
+    return test_provider(db, project_id, provider_name)
 
 @router.post("/webhooks/github/{project_id}")
 async def github_webhook(

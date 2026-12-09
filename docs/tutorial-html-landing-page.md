@@ -157,7 +157,7 @@ Conflict sensitivity 保持預設的 `balanced`，Execution mode 保持 `Strict 
 
 ## 接上 Claude API key 後的差別
 
-接法：在 **Integrations** 頁的 Anthropic 欄位貼上 key（會加密儲存），再到 **AI agents** 頁把 LLM provider 改成 Anthropic Claude。設定是以專案為單位，建議另建一個專案重跑同一份腳本，兩邊結果可以直接對照。（app 內的互動教學固定使用本地規則，不受這個設定影響。）
+接法：在 **LLM Provision** 頁的 Anthropic 欄位貼上 key（會加密儲存），再到 **AI agents** 頁把 LLM provider 改成 Anthropic Claude。設定是以專案為單位，建議另建一個專案重跑同一份腳本，兩邊結果可以直接對照。（app 內的互動教學固定使用本地規則，不受這個設定影響。）
 
 | 階段 | 現在（local_dev 規則） | 接上 Claude key 之後 |
 |---|---|---|

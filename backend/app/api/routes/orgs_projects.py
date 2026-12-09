@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_project_with_roles, get_user_org_role
 from app.core.database import get_db
+from app.git_vcs.service import connect_repository
 from app.models.identity import Organization, OrganizationMember, Project, ProjectMember, ProjectSettings, User
 from app.models.state import ProjectState, ProjectStateVersion, default_state_doc
 from app.schemas.identity import (
@@ -166,12 +167,30 @@ def list_projects(current_user: User = Depends(get_current_user), db: Session = 
     return result
 
 
+def _default_workspace_id(db: Session, user: User) -> uuid.UUID | None:
+    """The user's own workspace: the oldest organization they own, else the oldest they belong to."""
+    memberships = (
+        db.query(OrganizationMember)
+        .join(Organization, Organization.id == OrganizationMember.organization_id)
+        .filter(OrganizationMember.user_id == user.id, Organization.deleted_at.is_(None))
+        .order_by(Organization.created_at)
+        .all()
+    )
+    owned = [m for m in memberships if m.role == "organization_owner"]
+    pick = (owned or memberships or [None])[0]
+    return pick.organization_id if pick else None
+
+
 @router.post("/projects", status_code=status.HTTP_201_CREATED)
 def create_project(
     body: ProjectCreateRequest,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if body.organization_id is None:
+        body.organization_id = _default_workspace_id(db, current_user)
+        if body.organization_id is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You are not a member of any workspace")
     org_role = get_user_org_role(db, body.organization_id, current_user.id)
     if org_role not in {"organization_owner", "project_admin", "product_owner", "developer"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized in this organization")
@@ -228,6 +247,30 @@ def create_project(
         )
     )
 
+    repo = None
+    if body.repository is not None:
+        r = body.repository
+        try:
+            repo = connect_repository(
+                db,
+                project_id=project.id,
+                project_slug=project.slug,
+                project_name=project.name,
+                provider=r.provider,
+                repo_name=r.repo_name,
+                remote_url=r.remote_url,
+                default_branch=r.default_branch,
+                access_token=r.access_token,
+                webhook_secret=r.webhook_secret,
+                local_path=r.local_path,
+                clone_path=r.clone_path,
+                create_repo=r.create_repo,
+            )
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Repository: {exc}") from exc
+        project.canonical_branch = repo.default_branch
+
     record_audit(
         db,
         action="project.created",
@@ -238,6 +281,16 @@ def create_project(
         project_id=project.id,
         details={"name": project.name},
     )
+    if repo is not None:
+        record_audit(
+            db,
+            action="repository.connected",
+            resource_type="repository",
+            resource_id=repo.id,
+            actor_id=current_user.id,
+            project_id=project.id,
+            details={"provider": repo.provider, "repo_name": repo.repo_name},
+        )
     db.commit()
     db.refresh(project)
     return ProjectOut.model_validate(project)
@@ -262,6 +315,7 @@ def get_project(project_id: uuid.UUID, current_user: User = Depends(get_current_
             "approval_policy": settings.approval_policy if settings else {},
             "auto_analyze": settings.auto_analyze if settings else True,
             "require_ai_review_gate": settings.require_ai_review_gate if settings else False,
+            "auto_merge": settings.auto_merge if settings else True,
             "preferred_llm_provider": settings.preferred_llm_provider if settings else "local_dev",
             "preferred_coding_agent": settings.preferred_coding_agent if settings else "local_workspace_agent",
             "conflict_sensitivity": settings.conflict_sensitivity if settings else "balanced",
@@ -310,6 +364,7 @@ def update_project(
             "approval_policy",
             "auto_analyze",
             "require_ai_review_gate",
+            "auto_merge",
             "preferred_llm_provider",
             "preferred_coding_agent",
             "conflict_sensitivity",
@@ -350,7 +405,13 @@ def assign_project_member(
     ident = body.email_or_username.strip().lower()
     target = db.query(User).filter(or_(User.email == ident, User.username == ident)).first()
     if not target:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target user not found")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=(
+                f"No CrowdCode account matches \"{body.email_or_username.strip()}\". "
+                "They need to create an account first, or you can send them an invite link instead."
+            ),
+        )
 
     # Ensure organization membership exists
     if not get_user_org_role(db, project.organization_id, target.id):
@@ -362,7 +423,19 @@ def assign_project_member(
         .first()
     )
     if pm:
-        pm.roles = list(dict.fromkeys(body.roles))
+        new_roles = list(dict.fromkeys(body.roles))
+        if "project_admin" in (pm.roles or []) and "project_admin" not in new_roles:
+            other_admins = (
+                db.query(ProjectMember)
+                .filter(ProjectMember.project_id == project.id, ProjectMember.user_id != target.id)
+                .all()
+            )
+            if not any("project_admin" in (o.roles or []) for o in other_admins):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This is the project's only admin. Make someone else a project admin first.",
+                )
+        pm.roles = new_roles
     else:
         pm = ProjectMember(project_id=project.id, user_id=target.id, roles=list(dict.fromkeys(body.roles)))
         db.add(pm)
