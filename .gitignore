@@ -252,3 +252,4 @@ data/*.db-shm
 
 # Local DB backups
 data/backups/
+data/cache/

@@ -23,6 +23,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import get_settings
+from app.core.http import http_client
 from app.core.logging import logger
 from app.core.security import decrypt_secret, wrap_untrusted_text
 
@@ -137,7 +138,7 @@ class OpenAIProvider(BaseLLMProvider):
         if self.json_mode:
             body["response_format"] = {"type": "json_object"}
         headers = {**({"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}), **self.headers}
-        with httpx.Client(timeout=self.timeout) as client:
+        with http_client(timeout=self.timeout) as client:
             resp = client.post(f"{self.base_url}/chat/completions", headers=headers, json=body)
         if resp.status_code >= 400:
             raise LLMProviderError(f"{self.name} HTTP {resp.status_code}: {resp.text[:300]}")
@@ -195,7 +196,7 @@ class AnthropicProvider(BaseLLMProvider):
             "output_config": {"effort": "medium"},
             "messages": [{"role": "user", "content": user_content}],
         }
-        with httpx.Client(timeout=self.timeout) as client:
+        with http_client(timeout=self.timeout) as client:
             resp = client.post(
                 f"{self.base_url}/messages",
                 headers={
@@ -247,7 +248,7 @@ class GeminiProvider(BaseLLMProvider):
             "contents": [{"role": "user", "parts": [{"text": user_content}]}],
             "generationConfig": {"responseMimeType": "application/json"},
         }
-        with httpx.Client(timeout=self.timeout) as client:
+        with http_client(timeout=self.timeout) as client:
             # Key in a header, never in the URL (URLs end up in proxy and access logs).
             resp = client.post(url, json=body, headers={"x-goog-api-key": self.api_key})
         if resp.status_code >= 400:

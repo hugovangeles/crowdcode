@@ -25,7 +25,11 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # AI Provider defaults
-    default_llm_provider: str = "local_dev"  # local_dev | openai | anthropic | gemini
+    # Reasoning provider for new projects. "auto" = use opencode's default `model` when opencode is set up on
+    # this machine, otherwise the offline local analyzer. local_dev | auto | opencode | openai | anthropic | gemini
+    default_llm_provider: str = "auto"
+    # Coding agent for new projects: local_workspace_agent | opencode | claude_code | openai_codex | gemini_cli
+    default_coding_agent: str = "local_workspace_agent"
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
     anthropic_api_key: str = ""
@@ -39,6 +43,13 @@ class Settings(BaseSettings):
     opencode_system_dir: str = ""  # default: /Library/Application Support/opencode (macOS) or /etc/opencode
     opencode_global_dir: str = ""  # default: ~/.config/opencode
     opencode_managed_plist: str = ""  # default: /Library/Managed Preferences/ai.opencode.managed.plist (macOS MDM)
+    # Organisation config published at <url>/.well-known/opencode. Like opencode, CrowdCode reads the URLs the
+    # user logged in to (`opencode auth login <url>` -> "wellknown" entries in auth.json) and loads their config as
+    # the lowest layer. Extra URLs (comma separated) are for hosts where nobody ran `opencode auth login`.
+    opencode_wellknown_enabled: bool = True
+    opencode_auth_file: str = ""  # default: $XDG_DATA_HOME/opencode/auth.json or ~/.local/share/opencode/auth.json
+    opencode_wellknown_urls: str = ""
+    opencode_wellknown_timeout_seconds: float = 5.0
 
     # Git / Managed Repositories
     managed_repos_dir: str = str(DEFAULT_DATA_DIR / "managed_repos")
@@ -62,6 +73,9 @@ class Settings(BaseSettings):
     claude_code_command: str = "claude -p {prompt} --permission-mode acceptEdits --output-format json"
     codex_command: str = "codex exec --full-auto {prompt}"
     gemini_cli_command: str = "gemini --approval-mode auto_edit -p {prompt}"
+    # opencode picks the model, provider and gateway from its own config (incl. the company well-known config);
+    # add `-m provider/model` to pin one.
+    opencode_command: str = "opencode run {prompt}"
 
     # Development-only switches (always off when APP_ENV=production)
     allow_fault_injection: bool = True  # lets demos/tests force a failing validation run

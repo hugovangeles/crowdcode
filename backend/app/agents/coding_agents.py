@@ -12,7 +12,9 @@ Contract for every adapter:
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -460,6 +462,9 @@ class ExternalCLIAgentAdapter(CodingAgentAdapter):
                 template = (cfg.config_public or {}).get("command_template") or template
         return shlex.split(template)
 
+    def _subprocess_env(self, key: str) -> dict[str, str]:
+        return _sandbox_env({self.key_env: key} if key else {})
+
     def health_check(self, integration_configs: list[Any] | None = None) -> AgentCapabilityReport:
         binary = shutil.which(self.binary_name)
         requirements = [f"`{self.binary_name}` CLI installed on the backend host", f"{self.key_env} (or a stored key)"]
@@ -505,13 +510,14 @@ class ExternalCLIAgentAdapter(CodingAgentAdapter):
             f"Plan: {plan.get('steps')}\nFiles: {plan.get('affected_files')}\n"
         )
         argv = [prompt if part == "{prompt}" else part for part in self._command(integration_configs)]
-        env = {self.key_env: key} if (key := self._api_key(integration_configs)) else {}
+        key = self._api_key(integration_configs)
+        env = self._subprocess_env(key)
         t0 = time.monotonic()
         try:
             proc = subprocess.run(
                 argv,
                 cwd=str(workspace_path),
-                env=_sandbox_env(env),
+                env=env,
                 capture_output=True,
                 text=True,
                 timeout=get_settings().agent_timeout_seconds,
@@ -525,6 +531,8 @@ class ExternalCLIAgentAdapter(CodingAgentAdapter):
         output = (proc.stdout + "\n" + proc.stderr).strip()
         if key:
             output = output.replace(key, "***")
+        for secret in (v for k, v in env.items() if len(v) >= 8 and k.endswith(("KEY", "TOKEN", "SECRET"))):
+            output = output.replace(secret, "***")
         if proc.returncode != 0:
             raise AgentExecutionError(f"{self.display_name} exited with code {proc.returncode}: {output[-800:]}")
         return AgentRunReport(
@@ -533,6 +541,79 @@ class ExternalCLIAgentAdapter(CodingAgentAdapter):
             output_log=output[-20_000:],
             duration_ms=int((time.monotonic() - t0) * 1000),
         )
+
+
+# Variables opencode needs to find its config, reach a company gateway through a proxy and trust its CA.
+_OPENCODE_PASSTHROUGH = (
+    "USER", "LOGNAME", "SHELL", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+    "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE",
+)
+_ENV_REF = re.compile(r"\{env:([^}]+)\}")
+
+
+class OpencodeCLIAgentAdapter(ExternalCLIAgentAdapter):
+    """opencode as the coding agent. It reads its own layered config (company well-known, user, project, IT),
+    so CrowdCode only has to hand it the environment variables that config refers to, e.g. OPENAI_API_KEY for a
+    gateway provider declared as ``apiKey: {env:OPENAI_API_KEY}``. Nothing else from the backend's env leaks in.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "opencode",
+            "opencode",
+            "opencode",
+            "opencode_command",
+            "",
+            "opencode",
+            "Install opencode on the backend host (https://opencode.ai) and run `opencode auth login <your gateway URL>`, "
+            "or run scripts/setup-opencode.sh.",
+        )
+
+    @staticmethod
+    def _config() -> Any:
+        from app.agent_platform.opencode_config import load_layered_config
+
+        return load_layered_config(None)
+
+    @staticmethod
+    def _needed_env(cfg: Any) -> list[str]:
+        """Env names referenced by trusted (non-project) opencode config: {env:NAME} values and provider ``env`` lists."""
+        from app.agent_platform.opencode_config import providers_block
+
+        names: list[str] = []
+        for src in cfg.sources:
+            if src.tier == "project":
+                continue
+            for p in providers_block(src.data).values():
+                names += [str(v) for v in p.get("env") or []]
+                names += _ENV_REF.findall(json.dumps(p))
+        return list(dict.fromkeys(n.strip() for n in names if n.strip()))
+
+    def _api_key(self, integration_configs: list[Any] | None) -> str:
+        return ""
+
+    def health_check(self, integration_configs: list[Any] | None = None) -> AgentCapabilityReport:
+        binary = shutil.which(self.binary_name)
+        requirements = ["`opencode` CLI installed on the backend host", "a default `model` in opencode config"]
+        if not binary:
+            return AgentCapabilityReport(self.agent_id, self.display_name, "unavailable", ["documented_adapter_interface"],
+                                         f"CLI 'opencode' is not installed on the backend host. {self.doc_hint}", requirements)
+        cfg = self._config()
+        model = cfg.merged.get("model", "")
+        missing = [n for n in self._needed_env(cfg) if not (os.environ.get(n) or cfg.env.get(n))]
+        reason = f"Detected {binary}." + (f" Default model: {model}." if model else " No default `model` in opencode config: opencode will pick one.")
+        if missing:
+            reason += f" Not set in the backend's environment: {', '.join(missing)} (opencode may fail to authenticate)."
+        return AgentCapabilityReport(self.agent_id, self.display_name, "available",
+                                     ["cli_execution", "repository_editing", "diff_generation (via git)", "opencode_config"],
+                                     reason, requirements)
+
+    def _subprocess_env(self, key: str) -> dict[str, str]:
+        env = {n: os.environ[n] for n in _OPENCODE_PASSTHROUGH if os.environ.get(n)}
+        env.update({k: v for k, v in os.environ.items() if k.startswith("OPENCODE_")})
+        env.update({n: os.environ[n] for n in self._needed_env(self._config()) if os.environ.get(n)})
+        return _sandbox_env(env)
 
 
 ADAPTER_REGISTRY: dict[str, CodingAgentAdapter] = {
@@ -564,6 +645,7 @@ ADAPTER_REGISTRY: dict[str, CodingAgentAdapter] = {
         "gemini",
         "Install the Gemini CLI on the backend host and store a Gemini key in Integrations.",
     ),
+    "opencode": OpencodeCLIAgentAdapter(),
 }
 
 

@@ -246,15 +246,13 @@ def _opencode_client(cfg: LayeredConfig, provider_id: str, model_id: str) -> Bas
                 trusted = {**trusted, **block[provider_id]}
     if not trusted:
         return None
-    p = substitute(trusted, source_dir_for_provider(cfg, provider_id))
+    p = substitute(trusted, source_dir_for_provider(cfg, provider_id), cfg.env)
     settings = p.get("settings") or p.get("options") or {}
     api_key = str(settings.get("apiKey") or "")
     if not api_key:
         for var in p.get("env") or []:
-
-
-            if os.environ.get(str(var)):
-                api_key = os.environ[str(var)]
+            if value := (cfg.env.get(str(var)) or os.environ.get(str(var), "")):
+                api_key = value
                 break
     headers = {str(k): str(v) for k, v in {**(settings.get("headers") or {}), **(p.get("headers") or {})}.items()}
     model_cfg = (p.get("models") or {}).get(model_id) or {}
@@ -286,6 +284,8 @@ def resolve_agent(
     spec = specs[agent_id]
     ps = project_settings(db, project_id)
     preferred = (ps.preferred_llm_provider if ps else "local_dev") or "local_dev"
+    if preferred == "auto":  # opencode when this machine has an opencode default model, else offline analyzer
+        preferred = "opencode" if cfg.merged.get("model") else "local_dev"
     configs = db.query(IntegrationConfig).filter(IntegrationConfig.project_id == project_id).all()
 
     if spec.disabled:

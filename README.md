@@ -124,6 +124,16 @@ cp .env.example .env
 
 不設定任何金鑰也能完整跑完示範與教學，AI 會使用離線的 `local_dev` 分析器。要接真正的 LLM，見[外部整合與所需憑證](#外部整合與所需憑證)。
 
+### 4.（選用）接上你的 opencode（含公司 gateway）
+
+已經在用 opencode 的話，CrowdCode 會直接沿用它的 model、公司 gateway 與 IT 權限規則：
+
+```bash
+scripts/setup-opencode.sh
+```
+
+或在 opencode 裡說一句「照 docs/opencode-setup.md 幫我把 CrowdCode 接上 opencode」。細節與疑難排解見 [docs/opencode-setup.md](docs/opencode-setup.md)。
+
 ### 更新程式碼之後
 
 拉了新版本後，記得再跑一次 `.venv/bin/alembic upgrade head`（資料表可能有新欄位）與 `npm install`，再重啟前後端。
@@ -188,7 +198,9 @@ docker compose up --build
 |---|---|---|
 | `SECRET_KEY` | 開發用預設值 | JWT 簽章與憑證加密金鑰。**正式環境必須更換。** |
 | `DATABASE_URL` | `sqlite:///./data/crowdcode.db` | 也可用 `postgresql+psycopg://...` |
-| `DEFAULT_LLM_PROVIDER` | `local_dev` | `local_dev`、`openai`、`anthropic`、`gemini` |
+| `DEFAULT_LLM_PROVIDER` | `auto` | 新專案的分析 AI。`auto` = 有 opencode 預設 model 就用，沒有就用離線 `local_dev`；另有 `opencode`、`openai`、`anthropic`、`gemini` |
+| `DEFAULT_CODING_AGENT` | `local_workspace_agent` | 新專案寫程式的 agent，可設 `opencode`、`claude_code`、`openai_codex`、`gemini_cli` |
+| `OPENCODE_WELLKNOWN_ENABLED` / `OPENCODE_WELLKNOWN_URLS` | `true` / 空 | 自動讀 `opencode auth login` 過的公司設定（`.well-known/opencode`）；URLS 只給沒登入過的主機用 |
 | `OPENAI_API_KEY` / `OPENAI_MODEL` | 空 / `gpt-4o-mini` | |
 | `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` | 空 / `claude-opus-5-5` | |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | 空 / `gemini-2.5-flash` | |
@@ -197,7 +209,7 @@ docker compose up --build
 | `CORS_ORIGINS` | `http://localhost:3000,...` | |
 | `EXECUTION_WORKER_ENABLED` | `true` | 背景 worker 自動執行佇列中的任務 |
 | `AGENT_TIMEOUT_SECONDS` / `VALIDATION_TIMEOUT_SECONDS` | `900` / `300` | Coding Agent 與測試的逾時 |
-| `CLAUDE_CODE_COMMAND` / `CODEX_COMMAND` / `GEMINI_CLI_COMMAND` | 見 .env.example | 外部 Coding Agent CLI 的指令格式，`{prompt}` 會以單一參數傳入，不經過 shell |
+| `CLAUDE_CODE_COMMAND` / `CODEX_COMMAND` / `GEMINI_CLI_COMMAND` / `OPENCODE_COMMAND` | 見 .env.example | 外部 Coding Agent CLI 的指令格式，`{prompt}` 會以單一參數傳入，不經過 shell |
 | `ALLOW_FAULT_INJECTION` / `ALLOW_LOCAL_GIT_REMOTES` | `true` | 開發與測試用；正式環境會強制關閉 |
 
 LLM 金鑰也可以在 UI 的 **Integrations** 頁面以專案為單位設定，存入資料庫前會加密，畫面上只顯示遮罩後的值。

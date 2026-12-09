@@ -14,6 +14,7 @@ TEST_TMP = Path(tempfile.mkdtemp(prefix="crowdcode_test_"))
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_TMP / 'test.db'}"
 os.environ["SECRET_KEY"] = "test-secret-key-for-crowdcode-32-bytes"
 os.environ["DEFAULT_LLM_PROVIDER"] = "local_dev"
+os.environ["OPENCODE_WELLKNOWN_ENABLED"] = "false"  # never reach a real company gateway from tests
 os.environ["EXECUTION_WORKER_ENABLED"] = "false"
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

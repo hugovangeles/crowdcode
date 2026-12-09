@@ -2,6 +2,9 @@
 
 Sources, lowest to highest precedence (matching opencode):
 
+0. ``wellknown`` organisation defaults from ``<url>/.well-known/opencode`` for every URL the user logged in to
+   with ``opencode auth login <url>`` (``type: wellknown`` entries in opencode's auth.json). This is where a
+   company gateway's provider ``baseURL`` usually lives, so without it the provider list stays empty.
 1. ``global``   ~/.config/opencode/opencode.json(c) and its ``agents/`` folder (the user's own config)
 2. ``project``  opencode.json(c) and .opencode/opencode.json(c) + .opencode/agents/*.md in the project repo
 3. ``system``   /Library/Application Support/opencode (macOS) or /etc/opencode: set by IT
@@ -18,20 +21,24 @@ client is built, never in what the API returns.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import json
 import os
 import plistlib
 import re
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from app.agent_platform.formats import parse_frontmatter, parse_jsonc
-from app.core.config import get_settings
+from app.core.config import DEFAULT_DATA_DIR, get_settings
+from app.core.http import http_client
 from app.core.logging import logger
 
-TIER_ORDER = ["global", "project", "system", "managed"]  # low -> high precedence
+TIER_ORDER = ["wellknown", "global", "project", "system", "managed"]  # low -> high precedence
 CONFIG_NAMES = ["opencode.json", "opencode.jsonc"]
 
 ProjectReader = tuple[Callable[[], list[str]], Callable[[str], str]]  # (list_files, read_file)
@@ -63,6 +70,9 @@ class LayeredConfig:
     merged: dict[str, Any]
     policies: dict[str, list[dict[str, Any]]]  # tier -> rules
     instructions_present: list[str] = field(default_factory=list)
+    # Tokens from wellknown logins (env name -> value). Like opencode, they are only used for {env:NAME}
+    # substitution and never written to os.environ or returned by the API.
+    env: dict[str, str] = field(default_factory=dict, repr=False)
 
     def public_view(self) -> dict[str, Any]:
         """What the UI may see: no substituted values, provider settings without apiKey/headers values."""
@@ -86,6 +96,7 @@ class LayeredConfig:
             ],
             "policies": [{"tier": t, **r} for t in reversed(TIER_ORDER + ["crowdcode"]) for r in self.policies.get(t, [])],
             "instructions": self.instructions_present,
+            "wellknown_tokens": sorted(self.env.keys()),
         }
 
 
@@ -198,9 +209,108 @@ def _load_project_sources(reader: ProjectReader | None) -> tuple[list[ConfigSour
     return sources, agents, instructions
 
 
+# ---------------------------------------------------------------------------
+# Organisation config: <url>/.well-known/opencode
+# ---------------------------------------------------------------------------
+
+_WELLKNOWN_TTL = 600.0
+_WELLKNOWN_MEM: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _auth_file() -> Path:
+    s = get_settings()
+    if s.opencode_auth_file:
+        return Path(os.path.expanduser(s.opencode_auth_file))
+    xdg = os.environ.get("XDG_DATA_HOME")
+    return (Path(xdg) if xdg else Path.home() / ".local" / "share") / "opencode" / "auth.json"
+
+
+def wellknown_logins() -> tuple[list[str], dict[str, str]]:
+    """URLs to load org config from, and the tokens saved by ``opencode auth login`` (env name -> token)."""
+    s = get_settings()
+    urls: list[str] = []
+    tokens: dict[str, str] = {}
+    if not s.opencode_wellknown_enabled:
+        return urls, tokens
+    try:
+        auth = json.loads(_auth_file().read_text("utf-8"))
+    except (OSError, ValueError):
+        auth = {}
+    for url, entry in (auth.items() if isinstance(auth, dict) else []):
+        if isinstance(entry, dict) and entry.get("type") == "wellknown" and str(url).startswith(("https://", "http://")):
+            urls.append(str(url).rstrip("/"))
+            if entry.get("key") and isinstance(entry.get("token"), str):
+                tokens[str(entry["key"])] = entry["token"]
+    for url in (u.strip().rstrip("/") for u in s.opencode_wellknown_urls.split(",")):
+        if url and url not in urls:
+            urls.append(url)
+    return urls, tokens
+
+
+def _cache_path(url: str) -> Path:
+    return DEFAULT_DATA_DIR / "cache" / "opencode-wellknown" / (hashlib.sha256(url.encode()).hexdigest()[:24] + ".json")
+
+
+def _fetch_json(url: str, headers: dict[str, str] | None = None) -> Any:
+    with http_client(timeout=get_settings().opencode_wellknown_timeout_seconds, follow_redirects=True) as client:
+        resp = client.get(url, headers=headers or {})
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _wellknown_config(base_url: str, tokens: dict[str, str]) -> dict[str, Any]:
+    """The org config for one URL: embedded ``config``, overridden by ``remote_config`` when present."""
+    doc = _fetch_json(f"{base_url}/.well-known/opencode")
+    if not isinstance(doc, dict):
+        raise ValueError("well-known document is not a JSON object")
+    cfg = doc.get("config") if isinstance(doc.get("config"), dict) else {}
+    remote = doc.get("remote_config")
+    if isinstance(remote, dict) and remote.get("url"):
+        headers = {str(k): str(v) for k, v in substitute(remote.get("headers") or {}, env=tokens).items()}
+        extra = _fetch_json(str(substitute(str(remote["url"]), env=tokens)), headers)
+        if isinstance(extra, dict):
+            cfg = {**cfg, **(extra.get("config") if isinstance(extra.get("config"), dict) else extra)}
+    return cfg
+
+
+def _load_wellknown_sources(urls: list[str], tokens: dict[str, str]) -> list[ConfigSource]:
+    """Fetch each org config (cached for a few minutes); offline, fall back to the last copy on disk."""
+    out: list[ConfigSource] = []
+    for url in urls:
+        path = f"{url}/.well-known/opencode"
+        hit = _WELLKNOWN_MEM.get(url)
+        if hit and time.monotonic() - hit[0] < _WELLKNOWN_TTL:
+            out.append(ConfigSource("wellknown", path, hit[1]))
+            continue
+        cache = _cache_path(url)
+        try:
+            data = _wellknown_config(url, tokens)
+        except Exception as exc:  # noqa: BLE001 - network / TLS / JSON: never break analysis
+            err = f"{type(exc).__name__}: {exc}"[:300]
+            try:
+                data = json.loads(cache.read_text("utf-8"))
+            except (OSError, ValueError):
+                logger.warning("opencode well-known config unavailable", extra={"extra": {"url": url, "error": err}})
+                out.append(ConfigSource("wellknown", path, {}, error=err))
+                continue
+            logger.warning("opencode well-known config offline: using cached copy", extra={"extra": {"url": url, "error": err}})
+            out.append(ConfigSource("wellknown", path, data if isinstance(data, dict) else {}))
+            continue
+        _WELLKNOWN_MEM[url] = (time.monotonic(), data)
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(data), "utf-8")
+        except OSError:
+            pass
+        out.append(ConfigSource("wellknown", path, data))
+    return out
+
+
 def load_layered_config(project_reader: ProjectReader | None = None) -> LayeredConfig:
     if not get_settings().opencode_compat_enabled:
         return LayeredConfig([], [], {}, {})
+    wk_urls, wk_tokens = wellknown_logins()
+    w_sources = _load_wellknown_sources(wk_urls, wk_tokens)
     g_sources, g_agents = _load_dir_sources("global", _global_dir())
     p_sources, p_agents, instructions = _load_project_sources(project_reader)
     s_sources, s_agents = _load_dir_sources("system", _system_dir())
@@ -215,7 +325,7 @@ def load_layered_config(project_reader: ProjectReader | None = None) -> LayeredC
                 m_sources.append(ConfigSource("managed", str(plist), {}, error=str(exc)[:300]))
             break  # the user-specific plist replaces the machine-wide one
 
-    sources = [*g_sources, *p_sources, *s_sources, *m_sources]
+    sources = [*w_sources, *g_sources, *p_sources, *s_sources, *m_sources]
     merged: dict[str, Any] = {}
     policies: dict[str, list[dict[str, Any]]] = {}
     for src in sources:
@@ -224,7 +334,7 @@ def load_layered_config(project_reader: ProjectReader | None = None) -> LayeredC
         rules = src.data.get("policies")
         if isinstance(rules, list):
             policies.setdefault(src.tier, []).extend(r for r in rules if isinstance(r, dict))
-    return LayeredConfig(sources, [*g_agents, *p_agents, *s_agents], merged, policies, instructions)
+    return LayeredConfig(sources, [*g_agents, *p_agents, *s_agents], merged, policies, instructions, wk_tokens)
 
 
 # ---------------------------------------------------------------------------
@@ -280,18 +390,19 @@ def evaluate_policy(
 _VAR = re.compile(r"\{(env|file):([^}]+)\}")
 
 
-def substitute(value: Any, base_dir: str = "") -> Any:
+def substitute(value: Any, base_dir: str = "", env: dict[str, str] | None = None) -> Any:
+    """Replace {env:NAME} (wellknown login tokens first, then the process environment) and {file:path}."""
     if isinstance(value, dict):
-        return {k: substitute(v, base_dir) for k, v in value.items()}
+        return {k: substitute(v, base_dir, env) for k, v in value.items()}
     if isinstance(value, list):
-        return [substitute(v, base_dir) for v in value]
+        return [substitute(v, base_dir, env) for v in value]
     if not isinstance(value, str):
         return value
 
     def _rep(m: re.Match[str]) -> str:
         kind, arg = m.group(1), m.group(2).strip()
         if kind == "env":
-            return os.environ.get(arg, "")
+            return (env or {}).get(arg) or os.environ.get(arg, "")
         p = Path(os.path.expanduser(arg))
         if not p.is_absolute() and base_dir:
             p = Path(base_dir) / p

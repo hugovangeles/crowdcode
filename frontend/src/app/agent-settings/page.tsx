@@ -76,6 +76,7 @@ export default function AgentSettingsPage() {
                   value={settings.preferred_llm_provider}
                   onChange={(e) => updateSettings({ preferred_llm_provider: e.target.value })}
                 >
+                  <option value="auto">Auto (opencode model when set up, else local analyzer)</option>
                   <option value="local_dev">CrowdCode Local Semantic Analyzer</option>
                   <option value="opencode">opencode config (agent model or default `model`)</option>
                   <option value="openai">OpenAI (Requires Key in Integrations)</option>
