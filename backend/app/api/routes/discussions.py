@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import UTC, datetime
 
@@ -19,6 +20,14 @@ from app.services.notifications import notify_project_members
 from app.services.realtime import ws_manager
 
 router = APIRouter(tags=["Discussion Rooms"])
+
+def brief_ai_reply(text: str, max_chars: int = 280) -> str:
+    """The discussion is for the people: the AI's chat message is at most two sentences, about 280 characters."""
+    text = re.sub(r"\s+", " ", re.sub(r"[*#>`]+", "", text or "")).strip()
+    parts = re.split(r"(?<=[.!?。！？])\s*", text)
+    short = "".join(p if re.search(r"[。！？]$", p) else p + " " for p in parts[:2] if p).strip()
+    return short if len(short) <= max_chars else short[: max_chars - 1].rstrip() + "…"
+
 
 
 class MessageCreateRequest(BaseModel):
@@ -218,7 +227,7 @@ def post_message(
                 room_id=room.id,
                 sender_type="ai_facilitator",
                 message_type="summary",
-                content=fdata.get("reply_markdown") or fdata.get("summary", ""),
+                content=brief_ai_reply(fdata.get("reply_markdown") or fdata.get("summary", "")),
             )
         )
 

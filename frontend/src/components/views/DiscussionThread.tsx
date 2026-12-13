@@ -9,7 +9,8 @@ import { apiFetch } from "@/lib/api";
 export function DiscussionThread({ roomId }: { roomId: string }) {
   const qc = useQueryClient();
   const [message, setMessage] = useState("");
-  const [invokeAi, setInvokeAi] = useState(true);
+  const [invokeAi, setInvokeAi] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
   const roomQuery = useQuery({
     queryKey: ["discussions", "room", roomId],
@@ -62,13 +63,13 @@ export function DiscussionThread({ roomId }: { roomId: string }) {
       </div>
 
       {room.ai_summary && (
-        <div className="mt-3 p-3 rounded-lg border border-teal-500/30 bg-teal-500/5 text-xs whitespace-pre-wrap">
-          <div className="font-semibold mb-1 flex items-center gap-1.5 text-teal-700 dark:text-teal-300">
+        <details className="mt-3 rounded-lg border border-teal-500/30 bg-teal-500/5 text-xs">
+          <summary className="cursor-pointer px-3 py-2 font-semibold flex items-center gap-1.5 text-teal-700 dark:text-teal-300">
             <Sparkles className="w-3.5 h-3.5" />
             AI summary of the discussion
-          </div>
-          {room.ai_summary}
-        </div>
+          </summary>
+          <div className="px-3 pb-3 whitespace-pre-wrap">{room.ai_summary}</div>
+        </details>
       )}
 
       {room.meeting_recommendation?.recommended && (
@@ -83,36 +84,55 @@ export function DiscussionThread({ roomId }: { roomId: string }) {
       )}
 
       <div className="flex-1 overflow-y-auto py-4 space-y-3 max-h-[26rem]">
-        {room.messages.map((m: Record<string, any>) => (
-          <div
-            key={m.id}
-            className={`p-3 rounded-lg border text-sm ${
-              m.sender_type === "ai_facilitator"
-                ? "border-teal-500/30 bg-teal-500/5"
-                : "border-[var(--border-subtle)] cc-muted"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <span className="text-xs font-semibold flex items-center gap-1.5">
-                {m.sender_type === "ai_facilitator" && <Bot className="w-3.5 h-3.5 text-teal-500" />}
-                {m.sender?.full_name}
-              </span>
-              <span className="text-[11px] text-[var(--text-muted)]">
-                {new Date(m.created_at).toLocaleTimeString()}
-              </span>
+        {room.messages.map((m: Record<string, any>) => {
+          if (m.sender_type === "ai_facilitator") {
+            // The room is for people: AI notes stay small and fold long text.
+            const long = (m.content || "").length > 160;
+            const open = expanded[m.id];
+            return (
+              <div key={m.id} className="flex items-start gap-1.5 px-1 text-[11px] text-[var(--text-muted)]">
+                <Bot className="w-3.5 h-3.5 text-teal-500 shrink-0 mt-px" />
+                <div className="min-w-0">
+                  <span className={`whitespace-pre-wrap ${long && !open ? "line-clamp-2" : ""}`}>{m.content}</span>
+                  {long && (
+                    <button
+                      type="button"
+                      onClick={() => setExpanded((p) => ({ ...p, [m.id]: !open }))}
+                      className="underline hover:text-teal-500"
+                    >
+                      {open ? "Show less" : "Show more"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          }
+          return (
+            <div key={m.id} className="p-3 rounded-lg border text-sm border-[var(--border-subtle)] cc-muted">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="text-xs font-semibold">{m.sender?.full_name}</span>
+                <span className="text-[11px] text-[var(--text-muted)]">{new Date(m.created_at).toLocaleTimeString()}</span>
+              </div>
+              <div className="text-sm whitespace-pre-wrap leading-relaxed">{m.content}</div>
             </div>
-            <div className="text-xs whitespace-pre-wrap leading-relaxed">{m.content}</div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       <form onSubmit={sendMessage} className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
         <textarea
           className="cc-textarea"
           rows={2}
-          placeholder="Share clarification, SLA constraints, or @mention a teammate..."
+          placeholder="Share clarification, SLA constraints, or @mention a teammate... (Enter to send, Shift+Enter for a new line)"
           value={message}
           onChange={(e) => setMessage(e.target.value)}
+          onKeyDown={(e) => {
+            // Enter sends, Shift+Enter adds a line; never send while an IME (e.g. Chinese input) is composing.
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+              e.preventDefault();
+              if (message.trim()) e.currentTarget.form?.requestSubmit();
+            }
+          }}
         />
         <div className="flex items-center justify-between">
           <label className="flex items-center gap-2 text-xs">
@@ -121,7 +141,7 @@ export function DiscussionThread({ roomId }: { roomId: string }) {
               checked={invokeAi}
               onChange={(e) => setInvokeAi(e.target.checked)}
             />
-            Ask AI Facilitator to respond & track consensus
+            Ask the AI to chime in (one or two lines)
           </label>
           <button
             type="submit"

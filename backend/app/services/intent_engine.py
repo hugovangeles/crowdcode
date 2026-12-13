@@ -416,31 +416,13 @@ def open_semantic_conflict(
         db.add(room)
         db.flush()
 
-        stakeholder_lines = []
-        for inv in involved_intents:
-            user = db.query(User).filter(User.id == inv.contributor_id).first()
-            uname = user.full_name if user else "Contributor"
-            stakeholder_lines.append(f"- **{uname}**: \"{inv.original_prompt}\"")
-
-        missing = cdata.get("missing_information") or []
+        # One short opener: the requests, options and analysis are already on the conflict page; the chat is for people.
         if blocking:
-            opening = f"I detected a semantic conflict across {len(involved_intents)} submitted intentions:\n"
-            closing = "Please review the technical options below, share any missing constraints, and vote when ready."
+            intro_msg = (f"{conflict_obj.conflict_code}: {len(involved_intents)} requests disagree on {conflict_obj.topic}. "
+                         "Pick an option above, or talk it through here.")
         else:
-            opening = (
-                f"These {len(involved_intents)} intentions **may** conflict, but my confidence is low "
-                f"({conflict_confidence:.0%}), so nothing is blocked yet:\n"
-            )
-            closing = "Please clarify the scope of your request so I can tell whether this is a real conflict."
-        intro_msg = (
-            f"**{conflict_obj.conflict_code} — {conflict_obj.topic}**\n\n"
-            + opening
-            + "\n".join(stakeholder_lines)
-            + f"\n\n**Core Disagreement:** {cdata.get('actual_disagreement', '')}\n"
-            + f"**Recommended Resolution:** {cdata.get('recommended_resolution', '')}\n"
-            + ("**Missing information:**\n" + "\n".join(f"- {m}" for m in missing) + "\n" if missing else "")
-            + f"\n{closing}"
-        )
+            intro_msg = (f"{conflict_obj.conflict_code}: these requests may disagree on {conflict_obj.topic} "
+                         f"(low confidence, {conflict_confidence:.0%}), so nothing is blocked. Clarify here if needed.")
         db.add(
             DiscussionMessage(
                 room_id=room.id,

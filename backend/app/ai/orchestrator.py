@@ -600,21 +600,13 @@ def _local_facilitator(
 
     agreement = [f"Option {leading[0]} supported by {', '.join(sorted(leading[1]))}"] if leading else []
     meeting_needed = len(human_msgs) >= 4 and not all_aligned
-    lines = [f"**AI Facilitator Update — {topic}**", ""]
-    lines.append(f"- **Comments so far**: {len(human_msgs)} from {len(speakers)} stakeholder(s).")
-    if agreement:
-        lines.append(f"- **Areas of agreement**: {agreement[0]}.")
-    for q in unresolved:
-        lines.append(f"- **Open question**: {q}")
-    lines.append(
-        "- **Next step**: "
-        + ("Everyone who commented supports the same option. Cast formal approval votes on the proposal; my summary is not an approval."
-           if all_aligned else f"I recommend {rec_label}, but the team must decide. Please state your preference and constraints.")
-    )
+    # Short on purpose: the chat is for the people; the fuller picture goes into the summary.
+    reply = ("Everyone who commented supports the same option. Please vote on the proposal to make it final."
+             if all_aligned else (unresolved[0] if unresolved else f"Which option works for you? I'd suggest {rec_label}."))
     attendees = speakers or ["All conflict stakeholders"]
     return LLMResult(
         data={
-            "reply_markdown": "\n".join(lines),
+            "reply_markdown": reply,
             "summary": f"{len(human_msgs)} comments on {topic}. " + (f"Leading: Option {leading[0]}." if leading else "No clear preference yet."),
             "areas_of_agreement": agreement,
             "unresolved_questions": unresolved,
@@ -673,7 +665,11 @@ FACILITATOR_PROMPT = (
     "areas of agreement, and unresolved questions. You may recommend an option and explain why, but never fabricate "
     "agreement and never treat your recommendation as an approval: only stakeholder votes count. Set consensus_ready only "
     "if every stakeholder who spoke explicitly supports the same option. Recommend a meeting only when asynchronous "
-    "discussion is not converging, with attendees, agenda and duration."
+    "discussion is not converging, with attendees, agenda and duration. "
+    "The discussion belongs to the people, so speak briefly: reply_markdown is posted in their chat and must be at most "
+    "two short sentences (about 40 words), plain text, in the language the participants write in, saying only the one "
+    "most useful thing (a question that unblocks them, or that everyone now agrees and should vote). Keep summary to at "
+    "most three sentences."
 )
 
 CODE_REVIEWER_PROMPT = (
