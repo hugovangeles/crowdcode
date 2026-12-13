@@ -1235,6 +1235,13 @@ def handoff(db: Session, session: AgentSession, user: User, roles: list[str], au
 
         dec = latest_decision_for_intent(db, session.project_id, intent.id)
         if dec is not None:
+            from app.models.execution import ExecutionTask
+
+            last = (db.query(ExecutionTask).filter(ExecutionTask.decision_id == dec.id)
+                    .order_by(ExecutionTask.created_at.desc()).first())
+            if last is not None and last.status == "Completed":
+                dec.version += 1  # a follow-up to a decision that already merged gets its own run
+                db.flush()
             task, _ = enqueue_decision_task(db, decision=dec, actor_id=user.id)
             if task.status in {"Requires Human Input", "Failed", "Blocked"}:
                 # Handed off again after a redo (e.g. the merge gate found a conflict): run the same task again.

@@ -9,15 +9,18 @@ forth again the team decides in Conflicts (nothing is merged automatically until
 """
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from datetime import timedelta
 from typing import Any
 
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.agent_platform.registry import effective_llm_choice, resolve_agent
 from app.ai.orchestrator import detect_semantic_conflict
+from app.ai.providers import call_structured
 from app.models.agent_session import AgentSession, SessionMessage
 from app.models.base import utcnow
 from app.models.identity import ProjectSettings, User
@@ -26,6 +29,7 @@ from app.models.platform import IntegrationConfig
 from app.services.ai_usage import record_ai_usage
 from app.services.footprint import sensitivity_profile
 
+log = logging.getLogger(__name__)
 WINDOW = timedelta(days=7)
 PER_SESSION = 6
 MAX_SESSIONS = 12
@@ -113,6 +117,63 @@ def _decided_conflict(db: Session, intent_ids: list[uuid.UUID]) -> tuple[Any, An
     return None
 
 
+class _DecisionVerdict(BaseModel):
+    end_result: str = ""
+    goes_against_decision: bool
+    reason: str = ""
+
+
+_VERDICT_PROMPT = (
+    "A software team settled a disagreement with a decision. A teammate now sends a new request to their coding agent. "
+    "Imagine the request carried out and judge the END RESULT, not the words it uses: does the result end up the "
+    "opposite of what the decision says? Removing or undoing something the rejected option added moves the result "
+    "toward the decision, so it does not go against it. Carrying out the decision, or work the decision says nothing "
+    "about, does not go against it either. "
+    "Reply as JSON: {\"end_result\": \"what the result looks like, one sentence\", "
+    "\"goes_against_decision\": true|false, \"reason\": \"one short sentence\"}."
+)
+
+
+def _against_decision(db: Session, session: AgentSession, new_payload: dict[str, Any], decision: Any, preferred: Any,
+                      configs: list, rt: Any, intent: Intent) -> bool:
+    """Does this request contradict the decision itself (not just the request the decision overruled)?
+
+    The general conflict detector sees "bigger" next to a teammate's "smaller" and calls it a conflict even when the
+    team decided "bigger"; so ask the narrow question directly, and use the detector only when no model answers."""
+    behavior = (decision.final_agreed_behavior or "").strip()
+    if not behavior:
+        return True
+    payload = {"decision": f"{decision.decision_code}: {behavior}",
+               "rejected_alternatives": decision.rejected_alternatives or [],
+               "requester_session_started_with": (intent.original_prompt or "")[:500],
+               "new_request": new_payload.get("original_prompt", "")}
+    # Small models misread "delete the line that made it smaller" as "make it smaller"; a majority of three
+    # independent reads holds work back only when the request really goes the other way.
+    votes: list[bool] = []
+    for _ in range(3):
+        res, _ = call_structured(preferred, _VERDICT_PROMPT, payload, _DecisionVerdict, configs)
+        if res is None:
+            break
+        record_ai_usage(db, project_id=session.project_id, agent_role="ConflictDetector", result=res,
+                        requested_provider=rt.requested, resource_type="intent", resource_id=intent.id)
+        votes.append(bool(res.data.get("goes_against_decision")))
+        log.info("decision check %s vs %s: %s (%s)", intent.id, decision.decision_code,
+                 "against" if votes[-1] else "aligned", res.data.get("reason", ""))
+        if votes.count(True) >= 2 or votes.count(False) >= 2:
+            return votes.count(True) >= 2
+    if votes:
+        return votes.count(True) > votes.count(False)
+    pseudo = {"id": str(decision.id), "title": f"Team decision {decision.decision_code}",
+              "original_prompt": f"The team decided: {behavior}", "status": "decided"}
+    det = detect_semantic_conflict(new_payload, [pseudo],
+                                   {"note": "Does the new request contradict this team decision? Doing what the decision "
+                                            "says, or something it does not rule out, is not a conflict."},
+                                   preferred_provider=preferred, integration_configs=configs, runtime=rt)
+    record_ai_usage(db, project_id=session.project_id, agent_role="ConflictDetector", result=det,
+                    requested_provider=rt.requested, resource_type="intent", resource_id=intent.id)
+    return det.data.get("relationship") == "conflict"
+
+
 def check_turn(db: Session, session: AgentSession, text: str) -> dict[str, Any] | None:
     """Returns the conflict that was opened (or joined), or None."""
     from app.services.intent_engine import open_semantic_conflict
@@ -149,6 +210,11 @@ def check_turn(db: Session, session: AgentSession, text: str) -> dict[str, Any] 
         from app.models.conflict import ConflictIntent
 
         conflict, decision = settled
+        # The teammate's request clashes with this one, but the team already chose a side. Implementing the decision
+        # (or anything it allows) is fine even when it contradicts the overruled request; only going against the
+        # decision itself is held.
+        if not _against_decision(db, session, new_payload, decision, preferred, configs, rt, intent):
+            return None
         # It goes against what the team decided: hold it (no new conflict, no auto-merge) until someone reopens it.
         if not db.query(ConflictIntent).filter(ConflictIntent.conflict_id == conflict.id, ConflictIntent.intent_id == intent.id).first():
             db.add(ConflictIntent(conflict_id=conflict.id, intent_id=intent.id))

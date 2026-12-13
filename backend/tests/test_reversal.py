@@ -26,12 +26,24 @@ OPTIONS = [
 ]
 
 
+def _against_decided(text, e):
+    """The fake detector's view of a team decision: does this request go the other way?"""
+    d = e["original_prompt"].lower()
+    side = "small" if "stays small" in d else "big" if "stays big" in d else None
+    if side == "small":
+        return "bigger" in text
+    if side == "big":
+        return "smaller" in text
+    return "bigger" in text or "smaller" in text
+
+
 def _fake_detector(monkeypatch, calls):
     def fake_detect(new, existing, state, **kw):
         calls.append({"new": new, "existing": existing, "state": state})
         text = new["original_prompt"].lower()
         want = "bigger" if "smaller" in text else "smaller" if "bigger" in text else None
-        hit = [e["id"] for e in existing if want and want in e["original_prompt"].lower()]
+        hit = [e["id"] for e in existing if (_against_decided(text, e) if e.get("status") == "decided"
+                                             else want and want in e["original_prompt"].lower())]
         data = {"relationship": "conflict" if hit else "compatible", "conflicting_intent_ids": hit, "confidence_score": 0.9,
                 "topic": "README title size", "summary": "Bigger vs smaller title.", "severity": "High",
                 "actual_disagreement": "One wants a bigger title, the other a smaller one.",
@@ -199,7 +211,8 @@ def test_decision_reaches_sessions_and_unmerged_work_is_redone(client, monkeypat
 
     def fake_detect(new, existing, state, **kw):
         text = new["original_prompt"].lower()
-        hit = [e["id"] for e in existing if "smaller" in text and "bigger" in e["original_prompt"].lower()]
+        hit = [e["id"] for e in existing if (_against_decided(text, e) if e.get("status") == "decided"
+                                             else "smaller" in text and "bigger" in e["original_prompt"].lower())]
         data = {"relationship": "conflict" if hit else "compatible", "conflicting_intent_ids": hit, "confidence_score": 0.95,
                 "topic": "README title size", "summary": "Bigger vs smaller title.", "severity": "High",
                 "actual_disagreement": "One wants a bigger title, the other a smaller one.", "options": OPTIONS}
@@ -292,6 +305,34 @@ def test_decision_reaches_sessions_and_unmerged_work_is_redone(client, monkeypat
     finally:
         db.close()
     assert sides is not None
+
+    # Following the decision is not "going against it", even though it still contradicts Ben's overruled request.
+    _model(monkeypatch, [[{"type": "text", "text": "Done."}]])
+    _say(client, jimmy, sid_j, "Make the README title smaller, as the team decided.")
+    assert not _events(sid_j, "decision_guard")
+    # A follow-up fix after the decision already merged gets its own run instead of being folded into the old one.
+    db = SessionLocal()
+    try:
+        t2 = db.query(ExecutionTask).filter(ExecutionTask.id == tasks[1][0]).one()
+        t2.status = "Completed"
+        sb = db.query(AgentSession).filter(AgentSession.id == uuid.UUID(sid_b)).one()
+        sb.status, sb.handoff = "active", {}
+        db.commit()
+    finally:
+        db.close()
+    _model(monkeypatch, [_edit("README.md", title.lower(), title.lower() + "!"), [{"type": "text", "text": "Fixed."}]])
+    _say(client, ben, sid_b, "Fix the punctuation in the README title.")
+    res = client.post(f"/api/v1/sessions/{sid_b}/handoff", headers=_auth(ben))
+    assert res.status_code == 200, res.text
+    out = res.json()["result"]
+    assert out["decision_code"] == code and out["task_id"] not in {str(t) for t, _ in tasks}, out
+    assert len(_tasks(pid)) == 3
+    assert _intent_of(sid_j).status != "Conflict Detected"
+    db = SessionLocal()
+    try:
+        assert db.query(Conflict).filter(Conflict.project_id == uuid.UUID(pid)).count() == 1
+    finally:
+        db.close()
 
 
 def test_settled_conflicts_reach_old_sessions_and_every_turn_states_the_truth(client, monkeypatch):  # noqa: F811

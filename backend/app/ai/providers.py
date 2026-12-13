@@ -343,7 +343,7 @@ def call_structured(
     system = f"{system_prompt}\n\n{SYSTEM_GUARDRAIL}"
     if schema is not None:
         system += "\nJSON schema the reply must satisfy:\n" + json.dumps(schema.model_json_schema())
-    content = wrap_untrusted_text("crowdcode_payload", json.dumps(user_payload, default=str))
+    content = wrap_untrusted_text("crowdcode_payload", json.dumps(user_payload, default=str, ensure_ascii=False))
     attempts: list[dict[str, Any]] = []
     last_error = ""
     total_pt = total_ct = 0
@@ -363,7 +363,7 @@ def call_structured(
         except ValidationError as exc:
             last_error = f"schema validation failed: {exc.errors()[:3]}"
             content = (
-                wrap_untrusted_text("crowdcode_payload", json.dumps(user_payload, default=str))
+                wrap_untrusted_text("crowdcode_payload", json.dumps(user_payload, default=str, ensure_ascii=False))
                 + f"\n\nYour previous reply did not match the schema ({last_error}). Reply again with valid JSON."
             )
         except (LLMProviderError, httpx.HTTPError, json.JSONDecodeError, KeyError, IndexError) as exc:
