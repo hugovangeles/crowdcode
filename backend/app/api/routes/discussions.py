@@ -292,6 +292,9 @@ def close_discussion(
         conflict = db.query(Conflict).filter(Conflict.id == room.conflict_id).first()
         if conflict and conflict.status != "Resolved":
             conflict.status = "Deferred" if body.action == "defer" else "Dismissed"
+            from app.services.conflict_outcome import announce_conflict_outcome
+
+            announce_conflict_outcome(db, conflict, outcome="deferred" if body.action == "defer" else "dismissed")
     record_audit(
         db,
         action="discussion.closed",

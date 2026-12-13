@@ -9,6 +9,7 @@ forth again the team decides in Conflicts (nothing is merged automatically until
 """
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import timedelta
 from typing import Any
@@ -79,12 +80,45 @@ def teammates_requests(db: Session, session: AgentSession) -> list[dict[str, Any
     return out
 
 
+_ASK = re.compile(r"[?？]\s*$|嗎|呢|什麼|甚麼|為什麼|為何|怎麼|如何|到底|是不是|有沒有|多少|哪(個|裡|一)|\S還是\S|"
+                  r"^\s*(what|why|how|which|who|when|where|is|are|was|were|did|does|do|can|could|should)\b", re.I)
+_CHANGE = re.compile(r"^\s*(請|幫|把|改|將|讓|加|刪|移除|換|調|設|做|新增)|^\s*(please\s+)?(make|change|add|remove|delete|"
+                     r"set|use|put|move|rename|fix|update|replace|increase|decrease|enlarge|shrink)\b", re.I)
+
+
+def is_question(text: str) -> bool:
+    """A question ("so was it bigger or smaller in the end?") asks for information and changes nothing, so it can
+    never conflict with anyone. Requests phrased as questions ("can you make it bigger?") still count as changes."""
+    t = (text or "").strip()
+    if not t or _CHANGE.search(t):
+        return False
+    if re.search(r"^\s*(can|could|would|will)\s+you\b|^\s*(可以|能不能|能否)", t, re.I) and re.search(
+            r"make|change|add|remove|set|改|加|刪|換|調|放大|縮小|變大|變小", t, re.I):
+        return False
+    return bool(_ASK.search(t))
+
+
+def _decided_conflict(db: Session, intent_ids: list[uuid.UUID]) -> tuple[Any, Any] | None:
+    """A resolved conflict (with its approved decision) that already settled one of these intents."""
+    from app.models.conflict import Conflict, ConflictIntent
+    from app.models.consensus import Decision
+
+    rows = (db.query(Conflict).join(ConflictIntent, ConflictIntent.conflict_id == Conflict.id)
+            .filter(ConflictIntent.intent_id.in_(intent_ids), Conflict.status == "Resolved")
+            .order_by(Conflict.resolved_at.desc()).all())
+    for c in rows:
+        for d in db.query(Decision).filter(Decision.project_id == c.project_id, Decision.status == "Approved").all():
+            if str(c.id) in [str(x) for x in (d.conflict_ids or [])]:
+                return c, d
+    return None
+
+
 def check_turn(db: Session, session: AgentSession, text: str) -> dict[str, Any] | None:
     """Returns the conflict that was opened (or joined), or None."""
     from app.services.intent_engine import open_semantic_conflict
 
-    if not session.intent_id or len(text.strip()) < 2:
-        return None
+    if not session.intent_id or len(text.strip()) < 2 or is_question(text):
+        return None  # questions change nothing, so they never open conflicts
     preferred = effective_llm_choice(db, session.project_id)
     if preferred == "local_dev":
         return None  # the offline matcher cannot judge "bigger vs smaller" reliably; L2/L3 still run
@@ -105,6 +139,27 @@ def check_turn(db: Session, session: AgentSession, text: str) -> dict[str, Any] 
                     requested_provider=rt.requested, resource_type="intent", resource_id=intent.id)
     data = res.data
     if data.get("relationship") != "conflict" or not data.get("conflicting_intent_ids"):
+        return None
+    # Already decided by the team: point at the decision instead of opening the same conflict again.
+    named_ids = [uuid.UUID(x) for x in data["conflicting_intent_ids"]]
+    settled = _decided_conflict(db, [*named_ids, intent.id])
+    if settled is not None:
+        from app.services.claims import add_event
+
+        from app.models.conflict import ConflictIntent
+
+        conflict, decision = settled
+        # It goes against what the team decided: hold it (no new conflict, no auto-merge) until someone reopens it.
+        if not db.query(ConflictIntent).filter(ConflictIntent.conflict_id == conflict.id, ConflictIntent.intent_id == intent.id).first():
+            db.add(ConflictIntent(conflict_id=conflict.id, intent_id=intent.id))
+        intent.status = "Conflict Detected"
+        add_event(db, session, {
+            "type": "alert", "key": f"decided:{decision.id}:{intent.id}", "kind": "decision_guard", "severity": "high", "stage": "L0",
+            "title": f"Already decided in {decision.decision_code}",
+            "detail": f"{(decision.final_agreed_behavior or '').strip()[:300]} This change goes against it, so it will not be "
+                      f"merged. To change the decision, reopen {conflict.conflict_code}.",
+            "conflict_id": str(conflict.id), "action": "conflict",
+        })
         return None
     ps = db.query(ProjectSettings).filter(ProjectSettings.project_id == session.project_id).first()
     confidence = float(data.get("confidence_score", 0.9))

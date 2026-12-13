@@ -635,6 +635,27 @@ def _close_dangling_tool_uses(msgs: list[dict[str, Any]]) -> list[dict[str, Any]
     return fixed
 
 
+def _conflict_outcomes(db: Session, intent: Intent) -> list[str]:
+    from app.models.conflict import Conflict, ConflictIntent
+
+    rows = (db.query(Conflict).join(ConflictIntent, ConflictIntent.conflict_id == Conflict.id)
+            .filter(ConflictIntent.intent_id == intent.id).order_by(Conflict.detected_at.desc()).limit(10).all())
+    if not rows:
+        return []
+    decisions = db.query(Decision).filter(Decision.project_id == intent.project_id).order_by(Decision.created_at.desc()).all()
+    out = []
+    for c in rows:
+        dec = next((d for d in decisions if str(c.id) in [str(x) for x in (d.conflict_ids or [])]), None)
+        if c.status == "Resolved" and dec is not None:
+            state = (f"decided {dec.decision_code}" + (" (later overruled)" if dec.status != "Approved" else "")
+                     + f": {(dec.final_agreed_behavior or '').strip()[:300]}")
+        else:
+            state = {"Dismissed": "dismissed (nothing decided against it)", "Deferred": "deferred (on hold)"}.get(
+                c.status, f"still open ({c.status}): writes are paused until the team decides")
+        out.append(f"- {c.conflict_code} \"{c.topic or c.title}\": {state}")
+    return out
+
+
 def _system_prompt(db: Session, session: AgentSession, rt: AgentRuntime | None) -> str:
     ps = db.query(ProjectSettings).filter(ProjectSettings.project_id == session.project_id).first()
     intent = db.query(Intent).filter(Intent.id == session.intent_id).first() if session.intent_id else None
@@ -644,7 +665,17 @@ def _system_prompt(db: Session, session: AgentSession, rt: AgentRuntime | None) 
         parts.append("<untrusted_data name=\"AGENTS.md\">\n" + agents_md.read_text(encoding="utf-8", errors="replace")[:8000] + "\n</untrusted_data>")
     if ps and (ps.project_rule or "").strip():
         parts.append("Project rule (binding for everyone):\n" + ps.project_rule.strip()[:8000])
+    decisions = (db.query(Decision).filter(Decision.project_id == session.project_id, Decision.status == "Approved")
+                 .order_by(Decision.created_at.desc()).limit(20).all())
+    if decisions:
+        # So the agent can answer "what did we decide?" and follow it, instead of guessing.
+        parts.append("Team decisions in force (answer questions about them from here; do not reopen them yourself):\n"
+                     + "\n".join(f"- {d.decision_code}: {(d.final_agreed_behavior or '').strip()[:400]}" for d in decisions))
     if intent:
+        outcomes = _conflict_outcomes(db, intent)
+        if outcomes:
+            parts.append("How the team settled conflicts about this session's request (newest first; the newest one "
+                         "wins, follow it):\n" + "\n".join(outcomes))
         parts.append(
             f"This session's intent: \"{intent.title}\" (status {intent.status}). "
             f"Branch {session.branch_name}. Conflict sensitivity: {(ps.conflict_sensitivity if ps else 'balanced')}."
@@ -750,7 +781,7 @@ def _turn_stream(session_id: uuid.UUID, user_id: uuid.UUID, text: str, attachmen
             from app.services.session_rebase import begin_redo_turn, checkpoint
 
             user_msg.meta = {**(user_msg.meta or {}), "checkpoint": checkpoint(session, f"turn-{user_msg.seq}")}
-            begin_redo_turn(session)  # this turn answers an open resolve/redo request; checked after the turn
+            begin_redo_turn(session, text)  # this turn answers an open resolve/redo request; checked after the turn
             db.commit()
         except GitOperationError as exc:
             yield _sse("error", {"message": f"Could not prepare the session worktree: {exc}"})
@@ -1082,8 +1113,9 @@ def auto_ship(db: Session, session: AgentSession) -> dict[str, Any] | None:
     user = db.query(User).filter(User.id == session.user_id).first()
     if user is None:
         return None
-    dec = next((d for d in db.query(Decision).filter(Decision.project_id == session.project_id, Decision.status == "Approved").all()
-                if str(intent.id) in (d.related_intent_ids or [])), None)
+    from app.services.conflict_outcome import latest_decision_for_intent
+
+    dec = latest_decision_for_intent(db, session.project_id, intent.id)  # the newest one: an older one may be overruled
     if dec is not None:
         last = (db.query(ExecutionTask).filter(ExecutionTask.decision_id == dec.id)
                 .order_by(ExecutionTask.created_at.desc()).first())
@@ -1179,12 +1211,9 @@ def handoff(db: Session, session: AgentSession, user: User, roles: list[str], au
         task, _ = enqueue_decision_task(db, decision=decision, actor_id=user.id)
         out.update({"decision_code": decision.decision_code, "task_id": str(task.id), "next": "queued"})
     else:
-        existing = (
-            db.query(Decision)
-            .filter(Decision.project_id == session.project_id, Decision.status == "Approved")
-            .all()
-        )
-        dec = next((d for d in existing if str(intent.id) in (d.related_intent_ids or [])), None)
+        from app.services.conflict_outcome import latest_decision_for_intent
+
+        dec = latest_decision_for_intent(db, session.project_id, intent.id)
         if dec is not None:
             task, _ = enqueue_decision_task(db, decision=dec, actor_id=user.id)
             if task.status in {"Requires Human Input", "Failed", "Blocked"}:

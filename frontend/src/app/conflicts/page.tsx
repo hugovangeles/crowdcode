@@ -31,8 +31,10 @@ export default function ConflictsPage() {
     (rooms.data || []).find((r) => r.id === roomId)?.messages?.length ?? 0;
 
   const list = conflicts.data || [];
-  const open = list.filter((c) => c.status !== "Resolved");
-  const resolved = list.filter((c) => c.status === "Resolved");
+  // Decided, dismissed and deferred conflicts are all closed: only the rest still needs people.
+  const CLOSED = new Set(["Resolved", "Dismissed", "Deferred"]);
+  const open = list.filter((c) => !CLOSED.has(c.status));
+  const resolved = list.filter((c) => CLOSED.has(c.status));
 
   function Row({ c }: { c: Record<string, any> }) {
     const prop = c.proposals?.[0];
@@ -122,14 +124,16 @@ export default function ConflictsPage() {
                 )}
               </section>
               {resolved.length > 0 && (
-                <section className="space-y-2">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    Resolved ({resolved.length})
-                  </h2>
-                  {resolved.map((c) => (
-                    <Row key={c.id} c={c} />
-                  ))}
-                </section>
+                <details className="group space-y-2">
+                  <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                    <span className="inline-block transition group-open:rotate-90">›</span> Closed ({resolved.length})
+                  </summary>
+                  <div className="space-y-2 pt-2">
+                    {resolved.map((c) => (
+                      <Row key={c.id} c={c} />
+                    ))}
+                  </div>
+                </details>
               )}
             </>
           )}

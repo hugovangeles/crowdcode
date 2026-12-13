@@ -1046,7 +1046,9 @@ export default function SessionsView() {
             <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs space-y-1.5">
               <div className="font-semibold flex items-center gap-1.5">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
-                {data.redo.mode === "redo"
+                {data.redo.mode === "decision"
+                  ? "The team decided: updating your change to match"
+                  : data.redo.mode === "redo"
                   ? "Redoing on latest main"
                   : `Main also changed: ${data.redo.files.join(", ")}`}
               </div>
@@ -1057,7 +1059,9 @@ export default function SessionsView() {
                 </div>
               ))}
               <div className="text-[var(--text-muted)]">
-                {data.redo.mode === "redo" ? (
+                {data.redo.mode === "decision" ? (
+                  <>{data.redo.reason}. Nothing merges until the agent has brought this change in line.</>
+                ) : data.redo.mode === "redo" ? (
                   <>Reset to latest main; the agent redoes the change.</>
                 ) : (
                   <>
@@ -1070,12 +1074,14 @@ export default function SessionsView() {
               <div className="flex gap-2 pt-0.5">
                 {!remoteBusy && (
                   <button type="button" onClick={() => send(data.redo.prompt)} className="px-2.5 py-1 rounded-md bg-amber-600 text-white font-semibold">
-                    {data.redo.mode === "redo" ? "Let the agent redo it" : "Let the agent resolve it"}
+                    {data.redo.mode === "decision" ? "Let the agent update it" : data.redo.mode === "redo" ? "Let the agent redo it" : "Let the agent resolve it"}
                   </button>
                 )}
-                <button type="button" onClick={() => act("undo")} className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)]">
-                  Undo the sync
-                </button>
+                {data.redo.mode !== "decision" && (
+                  <button type="button" onClick={() => act("undo")} className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)]">
+                    Undo the sync
+                  </button>
+                )}
               </div>
             </div>
           )}

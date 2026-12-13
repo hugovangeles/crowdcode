@@ -7,11 +7,14 @@ from sqlalchemy.orm import Session
 from app.ai.orchestrator import detect_semantic_conflict
 from app.api.deps import get_current_user, get_project_with_roles
 from app.core.database import get_db
-from app.models.conflict import Conflict, ConflictAnalysis, ConflictIntent, DiscussionRoom
-from app.models.consensus import DecisionApproval, ProposalOption, ResolutionProposal
+from app.models.conflict import Conflict, ConflictAnalysis, ConflictIntent, DiscussionMessage, DiscussionParticipant, DiscussionRoom
+from app.models.consensus import Decision, DecisionApproval, ProposalOption, ResolutionProposal
+from app.models.execution import ExecutionTask, PullRequest
 from app.models.identity import User
 from app.models.intent import Intent
-from app.services.project_state import get_or_create_project_state
+from app.services.audit import record_audit
+from app.services.notifications import notify_project_members
+from app.services.project_state import get_or_create_project_state, record_state_transition
 from app.services.reversal import history_for_conflict, hotspots
 
 router = APIRouter(tags=["Conflicts"])
@@ -181,6 +184,84 @@ def conflict_hotspots(
     """Thrash hotspots: what the team keeps changing back and forth."""
     get_project_with_roles(db, project_id, current_user)
     return {"days": days, "hotspots": hotspots(db, project_id, days=max(1, min(days, 365)))}
+
+
+class ReopenRequest(BaseModel):
+    reason: str = ""
+
+
+@router.post("/conflicts/{conflict_id}/reopen")
+def reopen_conflict(
+    conflict_id: uuid.UUID,
+    body: ReopenRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Reopen a decided (or closed) conflict: its decision stops guarding new work, votes start over on a new
+    proposal version, and the discussion room opens again for everyone involved."""
+    c = db.query(Conflict).filter(Conflict.id == conflict_id).first()
+    if not c:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conflict not found")
+    _, roles = get_project_with_roles(db, c.project_id, current_user)
+    if set(roles or []) <= {"observer"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Observers cannot reopen conflicts")
+    if c.status not in {"Resolved", "Dismissed", "Deferred"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Conflict is already open ({c.status})")
+    reason = (body.reason if body else "").strip()
+    c.status = "In Discussion"
+    c.resolved_at = None
+    c.version += 1
+
+    proposal = (db.query(ResolutionProposal).filter(ResolutionProposal.conflict_id == c.id)
+                .order_by(ResolutionProposal.version.desc()).first())
+    reopened: list[Decision] = []
+    if proposal is not None:
+        for d in db.query(Decision).filter(Decision.proposal_id == proposal.id, Decision.status == "Approved").all():
+            d.status = "Superseded"  # no longer an active decision; history is kept
+            reopened.append(d)
+            for t in db.query(ExecutionTask).filter(
+                ExecutionTask.decision_id == d.id, ExecutionTask.status.notin_(["Completed", "Merged", "Cancelled"])
+            ):
+                t.status = "Cancelled"
+                t.current_stage = "conflict_reopened"
+                t.error_details = f"{c.conflict_code} was reopened; {d.decision_code} no longer applies."
+                for pr in db.query(PullRequest).filter(PullRequest.task_id == t.id, PullRequest.status.in_(["Open", "Approved", "Conflict"])):
+                    pr.status = "Closed"
+                    pr.merge_gate_status = "blocked"
+        proposal.version += 1  # votes are per version, so everyone votes again
+        proposal.status = "Awaiting Approval"
+
+    if reopened:
+        ids = {str(d.id) for d in reopened}
+
+        def _drop(doc: dict) -> dict:
+            decs = doc.setdefault("decisions", {})
+            decs["active"] = [x for x in decs.get("active", []) if x.get("decision_id") not in ids]
+            decs.setdefault("superseded", []).extend({"decision_id": str(d.id), "decision_code": d.decision_code} for d in reopened)
+            return doc
+
+        record_state_transition(db, project_id=c.project_id, state_layer="approved_target", mutator=_drop,
+                                diff_summary=f"{c.conflict_code} reopened: {', '.join(d.decision_code for d in reopened)} withdrawn",
+                                change_reason=reason or "Conflict reopened", actor_id=current_user.id)
+
+    room = db.query(DiscussionRoom).filter(DiscussionRoom.conflict_id == c.id).first()
+    participant_ids: list[uuid.UUID] = []
+    if room is not None:
+        room.status = "Active"
+        db.add(DiscussionMessage(room_id=room.id, sender_type="system", message_type="comment",
+                                 content=f"{current_user.full_name or current_user.username} reopened this conflict"
+                                         + (f": {reason}" if reason else ".") + " Votes start over."))
+        participant_ids = [p.user_id for p in db.query(DiscussionParticipant).filter(DiscussionParticipant.room_id == room.id).all()]
+    notify_project_members(
+        db, project_id=c.project_id, user_ids=[u for u in participant_ids if u != current_user.id],
+        event_type="conflict.reopened", title=f"{c.conflict_code} reopened: {c.topic}"[:250],
+        body=reason or f"{current_user.full_name or current_user.username} reopened it. Votes start over.",
+        resource_type="conflict", resource_id=str(c.id), dedup_prefix=f"conflict-reopen:{c.id}:v{c.version}",
+    )
+    record_audit(db, action="conflict.reopened", resource_type="conflict", resource_id=c.id, actor_id=current_user.id,
+                 project_id=c.project_id, details={"reason": reason, "decisions": [d.decision_code for d in reopened]})
+    db.commit()
+    return _serialize_conflict(db, c)
 
 
 @router.get("/conflicts/{conflict_id}")

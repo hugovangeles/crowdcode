@@ -75,6 +75,23 @@ export function ConflictDetail({ c }: { c: Rec }) {
     }
   }
 
+  const closed = ["Resolved", "Dismissed", "Deferred"].includes(c.status);
+
+  async function reopen() {
+    setBusy("reopen");
+    setFeedback("");
+    try {
+      await apiFetch(`/conflicts/${c.id}/reopen`, { method: "POST", body: JSON.stringify({}) });
+      setFeedback("Reopened. The earlier decision no longer applies; everyone votes again.");
+      ["conflicts", "decisions", "intents", "discussions"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+      qc.invalidateQueries({ queryKey: ["conflict", c.id] });
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Could not reopen");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const question = isDirection
     ? `${c.topic}: which way?`
     : c.topic;
@@ -86,6 +103,16 @@ export function ConflictDetail({ c }: { c: Rec }) {
           {c.conflict_code}
         </span>
         <StatusBadge value={c.status} />
+        {closed && (
+          <button
+            type="button"
+            onClick={reopen}
+            disabled={busy !== null}
+            className="ml-auto text-xs font-semibold px-3 py-1 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-muted)] disabled:opacity-50"
+          >
+            {busy === "reopen" ? "Reopening…" : "Reopen conflict"}
+          </button>
+        )}
         {isDirection && (
           <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-400">
             <ArrowLeftRight className="w-3 h-3" />

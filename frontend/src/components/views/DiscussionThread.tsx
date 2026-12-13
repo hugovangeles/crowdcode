@@ -93,7 +93,7 @@ export function DiscussionThread({ roomId }: { roomId: string }) {
 
       <div ref={listRef} className="flex-1 overflow-y-auto py-4 space-y-3 max-h-[26rem]">
         {room.messages.map((m: Record<string, any>) => {
-          if (m.sender_type === "ai_facilitator") {
+          if (m.sender_type === "ai_facilitator" || m.sender_type === "system") {
             // The room is for people: AI notes stay small and fold long text.
             const long = (m.content || "").length > 160;
             const open = expanded[m.id];

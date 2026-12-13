@@ -298,6 +298,31 @@ def cast_proposal_vote(
                 if inv:
                     inv.status = "Approved"
 
+            # An earlier decision on the same requests is overruled by this one, and every session involved learns
+            # the outcome; unmerged work is redone to match it before it can merge.
+            from app.services.conflict_outcome import announce_conflict_outcome, supersede_older_decisions
+
+            overruled = supersede_older_decisions(db, decision)
+            if overruled:
+                ids = {str(d.id) for d in overruled}
+
+                def _drop(doc: dict) -> dict:
+                    decs = doc.setdefault("decisions", {})
+                    decs["active"] = [x for x in decs.get("active", []) if x.get("decision_id") not in ids]
+                    decs.setdefault("superseded", []).extend(
+                        {"decision_id": str(d.id), "decision_code": d.decision_code, "by": decision.decision_code} for d in overruled)
+                    return doc
+
+                record_state_transition(
+                    db, project_id=proposal.project_id, state_layer="approved_target", mutator=_drop,
+                    diff_summary=f"{decision.decision_code} overrules {', '.join(d.decision_code for d in overruled)}",
+                    change_reason=f"Consensus reached on {proposal.title}", actor_id=user.id, decision_id=decision.id,
+                )
+            if proposal.conflict_id:
+                conflict = db.query(Conflict).filter(Conflict.id == proposal.conflict_id).first()
+                if conflict:
+                    announce_conflict_outcome(db, conflict, outcome="decided", decision=decision)
+
             notify_project_members(
                 db,
                 project_id=proposal.project_id,

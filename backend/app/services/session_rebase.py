@@ -316,9 +316,13 @@ def fall_back_to_full_redo(db: Session, session: AgentSession, reason: str) -> d
     return {"status": "needs_agent", "mode": "redo", "files": changed, "prompt": prompt, "auto_started": auto}
 
 
-def begin_redo_turn(session: AgentSession) -> None:
-    """A turn is starting while a resolve/redo request is open: that turn answers it (checked by :func:`after_redo_turn`)."""
+def begin_redo_turn(session: AgentSession, text: str | None = None) -> None:
+    """A turn is starting while a resolve/redo request is open: that turn answers it (checked by :func:`after_redo_turn`).
+    A request to match a team decision is answered only by the turn that carries it: a question typed meanwhile
+    ("so what was decided?") must not count as having aligned the branch."""
     redo = (session.handoff or {}).get("redo")
+    if redo and redo.get("mode") == "decision" and text is not None and text != redo.get("prompt"):
+        return
     if redo and not redo.get("started"):
         session.handoff = {**session.handoff, "redo": {**redo, "started": True}}
 

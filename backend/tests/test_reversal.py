@@ -149,5 +149,146 @@ def test_ping_pong_notifies_once_then_goes_to_the_team(client, monkeypatch):  # 
     assert r["evaluation"]["votes_by_option"] == {"A": 1, "C": 1} and not r.get("decision")
     r = client.post(f"{pr}/approve", headers=_auth(ben), json={"selected_option_key": "C"}).json()
     assert r["evaluation"]["split"] is False and r["evaluation"]["agreed_option"] == "C", r
-    if r["proposal_status"] == "Approved":
-        assert r["decision"]
+    if r["proposal_status"] != "Approved":  # a product owner may still be needed
+        r = client.post(f"{pr}/approve", headers=_auth(ben), json={"selected_option_key": "C"}).json()
+    assert r["proposal_status"] == "Approved" and r["decision"], r
+    assert client.get(f"/api/v1/conflicts/{cid}", headers=_auth(ben)).json()["status"] == "Resolved"
+
+    # A question about the outcome changes nothing: no new conflict.
+    _model(monkeypatch, [[{"type": "text", "text": "The team chose option C."}]])
+    _say(client, jimmy, sid_j, "So was the README title bigger or smaller in the end?")
+    db = SessionLocal()
+    try:
+        assert db.query(Conflict).filter(Conflict.project_id == uuid.UUID(pid)).count() == 1
+    finally:
+        db.close()
+    # Going against the decision is held and points at it, instead of opening the same conflict again.
+    _model(monkeypatch, [[{"type": "text", "text": "Held."}]])
+    _say(client, jimmy, sid_j, "Make the README title smaller.")
+    guard = _events(sid_j, "decision_guard")
+    assert guard and r["decision"]["decision_code"] in guard[0]["title"] and "reopen" in guard[0]["detail"], guard
+    assert _intent_of(sid_j).status == "Conflict Detected"
+    db = SessionLocal()
+    try:
+        assert db.query(Conflict).filter(Conflict.project_id == uuid.UUID(pid)).count() == 1
+    finally:
+        db.close()
+
+    # Reopen: the decision stops applying, votes start over, the room says who reopened it.
+    rr = client.post(f"/api/v1/conflicts/{cid}/reopen", headers=_auth(jimmy), json={"reason": "Users still complain"})
+    assert rr.status_code == 200, rr.text
+    again = rr.json()
+    assert again["status"] == "In Discussion" and again["proposals"][0]["status"] == "Awaiting Approval"
+    assert again["proposals"][0]["approvals"] == []
+    decisions = client.get(f"/api/v1/projects/{pid}/decisions", headers=_auth(ben)).json()
+    assert any(d["decision_code"] == r["decision"]["decision_code"] and d["status"] == "Superseded" for d in decisions), decisions
+    room = client.get(f"/api/v1/discussions/{again['room_id']}", headers=_auth(ben)).json()
+    assert "reopened this conflict: Users still complain" in room["messages"][-1]["content"]
+    assert client.post(f"/api/v1/conflicts/{cid}/reopen", headers=_auth(jimmy), json={}).status_code == 400
+
+
+def test_decision_reaches_sessions_and_unmerged_work_is_redone(client, monkeypatch):  # noqa: F811
+    """Ben's bigger title is not merged yet when Jimmy asks for smaller; the team decides "keep it small". Both
+    sessions learn the outcome, and Ben's unmerged change is not merged as it is: the agent is asked to redo it."""
+    from app.models.consensus import Decision
+    from app.services import agent_session as svc
+
+    ben, jimmy, pid = _setup(client, "Outcome Demo")
+    rp = _repo_path(pid)
+    title = (rp / "README.md").read_text().splitlines()[0]
+
+    def fake_detect(new, existing, state, **kw):
+        text = new["original_prompt"].lower()
+        hit = [e["id"] for e in existing if "smaller" in text and "bigger" in e["original_prompt"].lower()]
+        data = {"relationship": "conflict" if hit else "compatible", "conflicting_intent_ids": hit, "confidence_score": 0.95,
+                "topic": "README title size", "summary": "Bigger vs smaller title.", "severity": "High",
+                "actual_disagreement": "One wants a bigger title, the other a smaller one.", "options": OPTIONS}
+        return LLMResult(data=data, provider="openai", model="gpt-test")
+
+    monkeypatch.setattr(turn_check, "effective_llm_choice", lambda db, pid: "openai:gpt-test")
+    monkeypatch.setattr(turn_check, "detect_semantic_conflict", fake_detect)
+    started: list[tuple[str, str]] = []
+    monkeypatch.setattr(svc, "start_auto_turn", lambda sid, uid, text: started.append((str(sid), text)))
+
+    # Ben: bigger. Auto-merge hands it off, but the task has not run: it is not in main yet.
+    sid_b = client.post(f"/api/v1/projects/{pid}/sessions", headers=_auth(ben), json={}).json()["id"]
+    _model(monkeypatch, [_edit("README.md", title, title.upper()), [{"type": "text", "text": "Bigger."}]])
+    _say(client, ben, sid_b, "Make the README title bigger.")
+    (t1, st1), = _tasks(pid)
+    assert st1 == "Queued"
+
+    # Jimmy: smaller -> a conflict with Ben's unmerged change.
+    sid_j = client.post(f"/api/v1/projects/{pid}/sessions", headers=_auth(jimmy), json={}).json()["id"]
+    _model(monkeypatch, [[{"type": "text", "text": "Waiting for the team."}]])
+    _say(client, jimmy, sid_j, "Make the README title smaller.")
+    db = SessionLocal()
+    try:
+        c = db.query(Conflict).filter(Conflict.project_id == uuid.UUID(pid)).one()
+        cid = str(c.id)
+    finally:
+        db.close()
+    detail = client.get(f"/api/v1/conflicts/{cid}", headers=_auth(ben)).json()
+    sides = {s.get("intent_id") or s.get("id") for s in detail.get("sides", [])}
+    prop = detail["proposals"][0]
+
+    # The team decides B (keep it small).
+    pr = f"/api/v1/proposals/{prop['id']}"
+    r = client.post(f"{pr}/approve", headers=_auth(jimmy), json={"selected_option_key": "B"}).json()
+    r = client.post(f"{pr}/approve", headers=_auth(ben), json={"selected_option_key": "B"}).json()
+    assert r["proposal_status"] == "Approved" and r["decision"], r
+    code = r["decision"]["decision_code"]
+
+    # Every session involved is told, in the transcript and in what the model reads next.
+    for sid in (sid_b, sid_j):
+        out = _events(sid, "conflict_outcome")
+        assert out and code in out[0]["title"] and "keep it small" in out[0]["detail"].lower(), (sid, out)
+        db = SessionLocal()
+        try:
+            s = db.query(AgentSession).filter(AgentSession.id == uuid.UUID(sid)).one()
+            svc.add_message(db, s, "user", [{"type": "text", "text": "So what was decided?"}])  # the next turn reads it
+            history = svc.build_history(db, s, "offline")
+            db.rollback()
+            notices = [b["text"] for m in history if m["role"] == "user" for b in m["content"] if b.get("type") == "text"]
+            assert any("[CrowdCode notice]" in t and code in t for t in notices), notices
+            assert code in svc._system_prompt(db, s, None)
+        finally:
+            db.close()
+
+    # Ben's unmerged change is not merged as it is: the hand-off is withdrawn and the agent is asked to redo it.
+    assert dict(_tasks(pid))[t1] == "Cancelled"
+    assert (rp / "README.md").read_text().startswith(title + "\n") or (rp / "README.md").read_text().splitlines()[0] == title
+    db = SessionLocal()
+    try:
+        sb = db.query(AgentSession).filter(AgentSession.id == uuid.UUID(sid_b)).one()
+        assert sb.status == "active"
+        redo = (sb.handoff or {}).get("redo") or {}
+        assert redo.get("mode") == "decision" and code in redo["prompt"] and "undo anything that contradicts" in redo["prompt"]
+        assert started == [(sid_b, redo["prompt"])]
+        assert _intent_of(sid_b).status != "Conflict Detected"
+        assert _intent_of(sid_j).status != "Conflict Detected"
+        assert db.query(Decision).filter(Decision.decision_code == code, Decision.project_id == uuid.UUID(pid)).one().status == "Approved"
+    finally:
+        db.close()
+
+    # A question meanwhile does not count as having aligned the branch, and nothing ships.
+    _model(monkeypatch, [[{"type": "text", "text": f"The team decided {code}."}]])
+    _say(client, ben, sid_b, "So what was decided in the end?")
+    assert len(_tasks(pid)) == 1
+    db = SessionLocal()
+    try:
+        assert ((db.query(AgentSession).filter(AgentSession.id == uuid.UUID(sid_b)).one().handoff or {}).get("redo") or {}).get("mode") == "decision"
+    finally:
+        db.close()
+
+    # The redo turn brings the branch in line; then it ships under the decision as usual.
+    _model(monkeypatch, [_edit("README.md", title.upper(), title.lower()), [{"type": "text", "text": "Matched the decision."}]])
+    _say(client, ben, sid_b, redo["prompt"])
+    tasks = _tasks(pid)
+    assert len(tasks) == 2 and tasks[1][1] == "Queued", tasks
+    db = SessionLocal()
+    try:
+        t2 = db.query(ExecutionTask).filter(ExecutionTask.id == tasks[1][0]).one()
+        assert db.query(Decision).filter(Decision.id == t2.decision_id).one().decision_code == code
+    finally:
+        db.close()
+    assert sides is not None
