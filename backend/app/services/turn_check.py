@@ -3,8 +3,9 @@
 An agent session has one intent (its first message), but people keep steering it: "make the title bigger" may be the
 fifth message of a session about something else, and it may already be merged. So each new request is compared with
 teammates' recent session requests (live or merged in the last week). A real contradiction (bigger vs smaller on the
-same title) opens a conflict case like any L1 conflict: the change can be explored but is not merged automatically
-until the team decides.
+same title) against work that is still in progress opens a conflict case like any L1 conflict. Undoing a teammate's
+*merged* change goes through ``services/reversal.py``: the first undo only notifies them, and when it goes back and
+forth again the team decides in Conflicts (nothing is merged automatically until then).
 """
 from __future__ import annotations
 
@@ -108,6 +109,26 @@ def check_turn(db: Session, session: AgentSession, text: str) -> dict[str, Any] 
     ps = db.query(ProjectSettings).filter(ProjectSettings.project_id == session.project_id).first()
     confidence = float(data.get("confidence_score", 0.9))
     blocking = confidence >= sensitivity_profile(ps.conflict_sensitivity if ps else "balanced")["semantic_block"]
+    named = db.query(Intent).filter(Intent.id.in_([uuid.UUID(x) for x in data["conflicting_intent_ids"]])).all()
+    named = [i for i in named if i.id != intent.id and i.deleted_at is None]
+    if blocking and named and all(i.status == "Completed" for i in named):
+        # Undoing a teammate's merged change: notify the first time, let the team decide when it ping-pongs.
+        from app.services.reversal import handle_merged_reversal
+
+        by_id = {e["id"]: {k: v for k, v in e.items() if not k.startswith("_")} for e in existing}
+
+        def redetect(intents: list[Intent], note: str):
+            others = [by_id.get(str(i.id)) or {"id": str(i.id), "title": i.title, "original_prompt": i.original_prompt,
+                                                "status": "merged" if i.status == "Completed" else i.status}
+                      for i in intents]
+            r = detect_semantic_conflict(new_payload, others, {"note": note}, preferred_provider=preferred,
+                                         integration_configs=configs, runtime=rt)
+            record_ai_usage(db, project_id=session.project_id, agent_role="ConflictDetector", result=r,
+                            requested_provider=rt.requested, resource_type="intent", resource_id=intent.id)
+            return r
+
+        return handle_merged_reversal(db, session=session, intent=intent, text=text, reversed_intents=named,
+                                      data=data, detector_result=res, redetect=redetect)
     # A merged change stays merged (Completed); the conflict decides what happens next.
     keep = {i.id: i.status for i in db.query(Intent).filter(
         Intent.id.in_([uuid.UUID(x) for x in data["conflicting_intent_ids"]])).all() if i.status == "Completed"}

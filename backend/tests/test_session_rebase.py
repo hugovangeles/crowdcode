@@ -223,9 +223,10 @@ def test_auto_merge_ships_each_turn_and_the_session_goes_on(client, monkeypatch)
     assert (rp / "README.md").read_text().startswith(title_line + " - by Ben Lin")
 
 
-def test_later_turn_that_reverses_a_teammates_merged_change_opens_a_conflict(client, monkeypatch):  # noqa: F811
+def test_later_turn_that_undoes_a_teammates_merged_change_notifies_first(client, monkeypatch):  # noqa: F811
     """Ben enlarges the title in a follow-up turn and it merges; Jimmy then asks to shrink it. The per-turn L1 check
-    sees Ben's session requests (merged ones too), opens a conflict, and Jimmy's change is not auto-merged."""
+    sees Ben's session requests (merged ones too). A first undo of merged work only notifies (no conflict, still
+    ships); the second undo goes to the team (see test_reversal.py)."""
     from app.ai.providers import LLMResult
     from app.models.execution import ExecutionTask
     from app.services import turn_check
@@ -261,18 +262,17 @@ def test_later_turn_that_reverses_a_teammates_merged_change_opens_a_conflict(cli
     _model(monkeypatch, [_edit("README.md", title_line.upper(), title_line.lower()), [{"type": "text", "text": "Smaller."}]])
     ev = _say(client, jimmy, sid_j, "Make the README title smaller.")
     alerts = [e["event"] for e in ev if e["type"] == "event" and e["event"].get("kind") == "intent_conflict"]
-    assert alerts and "contradicts" in alerts[0]["title"], [e for e in ev if e["type"] == "event"]
+    assert not alerts, alerts
     assert any("bigger" in x["original_prompt"] and x["status"] == "merged" for s in seen for x in s["existing"])
 
     db = SessionLocal()
     try:
         j = db.query(AgentSession).filter(AgentSession.id == uuid.UUID(sid_j)).one()
-        assert db.query(Intent).filter(Intent.id == j.intent_id).one().status == "Conflict Detected"
-        assert j.status == "active"  # not shipped
-        assert db.query(ExecutionTask).filter(ExecutionTask.project_id == uuid.UUID(pid)).count() == 1
+        assert db.query(Intent).filter(Intent.id == j.intent_id).one().status != "Conflict Detected"
+        assert db.query(ExecutionTask).filter(ExecutionTask.project_id == uuid.UUID(pid)).count() == 2  # ships as usual
         b = db.query(AgentSession).filter(AgentSession.id == uuid.UUID(sid_b)).one()
         assert db.query(Intent).filter(Intent.id == b.intent_id).one().status == "Completed"  # the merge stands
-        assert db.query(Conflict).filter(Conflict.project_id == uuid.UUID(pid)).count() == 1
+        assert db.query(Conflict).filter(Conflict.project_id == uuid.UUID(pid)).count() == 0
     finally:
         db.close()
 

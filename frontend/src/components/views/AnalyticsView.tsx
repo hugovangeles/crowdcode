@@ -2,6 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3 } from "lucide-react";
+import { ThrashHotspots } from "@/components/ThrashHotspots";
 import { apiFetch } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
 
@@ -42,6 +43,8 @@ export default function AnalyticsView() {
               Explicitly separates measured actual telemetry from calculated ratios and AI-generated estimates.
             </p>
           </div>
+
+          <ThrashHotspots />
 
           {sl && (
             <div className="cc-card p-5 space-y-3">

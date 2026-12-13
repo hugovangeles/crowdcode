@@ -121,3 +121,28 @@ class DiscussionParticipant(Base, UUIDPrimaryKeyMixin):
     last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     room: Mapped["DiscussionRoom"] = relationship(back_populates="participants")
+
+
+class ReversalEvent(Base, UUIDPrimaryKeyMixin):
+    """One person undoing a teammate's *merged* change (A makes the font bigger, B makes it smaller).
+
+    Events that undo each other form a chain (``chain_id``): A -> B -> A is one chain with two steps. The first step
+    only notifies; a second step inside the window stops auto-merge and opens a direction conflict for everyone in
+    the chain. Chains also feed the "thrash hotspots" metric.
+    """
+
+    __tablename__ = "reversal_events"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    chain_id: Mapped[uuid.UUID] = mapped_column(index=True, nullable=False)
+    step: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    topic: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    reversed_intent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("intents.id", ondelete="SET NULL"), index=True, nullable=True)
+    reverser_intent_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("intents.id", ondelete="SET NULL"), index=True, nullable=True)
+    reversed_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reverser_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reversed_request: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    reverser_request: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    conflict_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("conflicts.id", ondelete="SET NULL"), index=True, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True, nullable=False)

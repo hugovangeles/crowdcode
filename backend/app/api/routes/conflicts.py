@@ -12,6 +12,7 @@ from app.models.consensus import DecisionApproval, ProposalOption, ResolutionPro
 from app.models.identity import User
 from app.models.intent import Intent
 from app.services.project_state import get_or_create_project_state
+from app.services.reversal import history_for_conflict, hotspots
 
 router = APIRouter(tags=["Conflicts"])
 
@@ -131,6 +132,8 @@ def _serialize_conflict(db: Session, c: Conflict) -> dict:
         "resolved_at": c.resolved_at.isoformat() if c.resolved_at else None,
         "room_id": str(room.id) if room else None,
         "sides": sides,
+        # Ping-pong (direction) conflicts: who changed it which way, oldest first.
+        "reversal_history": history_for_conflict(db, c.id),
         "analysis": {
             "summary": latest_analysis.summary,
             "actual_disagreement": latest_analysis.actual_disagreement,
@@ -166,6 +169,18 @@ def list_conflicts(
         .all()
     )
     return [_serialize_conflict(db, c) for c in conflicts]
+
+
+@router.get("/projects/{project_id}/conflict-hotspots")
+def conflict_hotspots(
+    project_id: uuid.UUID,
+    days: int = 30,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Thrash hotspots: what the team keeps changing back and forth."""
+    get_project_with_roles(db, project_id, current_user)
+    return {"days": days, "hotspots": hotspots(db, project_id, days=max(1, min(days, 365)))}
 
 
 @router.get("/conflicts/{conflict_id}")

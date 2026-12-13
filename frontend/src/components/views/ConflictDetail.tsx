@@ -2,220 +2,277 @@
 
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, Sparkles, X } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronRight, Sparkles } from "lucide-react";
 import { StatusBadge } from "@/components/StatusBadge";
 import { apiFetch } from "@/lib/api";
+import { useAppStore } from "@/lib/store";
 
-/** Conflict summary, stakeholder sides, AI analysis and the A/B/C resolution options with voting. */
-export function ConflictDetail({ c }: { c: Record<string, any> }) {
+type Rec = Record<string, any>;
+
+function when(iso: string) {
+  try {
+    return new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return iso;
+  }
+}
+
+/** A conflict as one decision: a short question, the AI's options (each with what happens if picked), the AI's
+ *  recommendation, and one tap to vote. Background (history, prompts, analysis) folds open below. */
+export function ConflictDetail({ c }: { c: Rec }) {
   const qc = useQueryClient();
-  const [selectedOptions, setSelectedOptions] = useState<Record<string, string>>({});
-  const [voteFeedback, setVoteFeedback] = useState<Record<string, string>>({});
+  const me = useAppStore((s) => s.user);
+  const [feedback, setFeedback] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
 
-  async function castVote(proposalId: string, action: "approve" | "reject", optionKey?: string) {
-    setVoteFeedback((p) => ({ ...p, [proposalId]: "" }));
+  const prop: Rec | undefined = c.proposals?.[0];
+  const history: Rec[] = c.reversal_history || [];
+  const isDirection = c.conflict_category === "Direction Conflict" || history.length > 0;
+  const open = prop && !["Approved", "Rejected", "Superseded"].includes(prop.status);
+  const votes: Rec[] = prop?.approvals || [];
+  const myVote = votes.find((a) => a.user_id === me?.id);
+  const people: Rec[] = Array.from(
+    new Map((c.sides || []).filter((s: Rec) => s.contributor).map((s: Rec) => [s.contributor.id, s.contributor])).values(),
+  ) as Rec[];
+  const waitingOn = people.filter((p) => !votes.some((a) => a.user_id === p.id));
+
+  async function vote(action: "approve" | "reject", optionKey?: string) {
+    if (!prop) return;
+    setBusy(optionKey || action);
+    setFeedback("");
     try {
-      const res = await apiFetch<Record<string, any>>(`/proposals/${proposalId}/${action}`, {
+      const res = await apiFetch<Rec>(`/proposals/${prop.id}/${action}`, {
         method: "POST",
         body: JSON.stringify({
           selected_option_key: optionKey,
-          comment: action === "approve" ? `Approved Option ${optionKey || "C"}` : "Needs revision",
+          comment: action === "approve" ? `Chose option ${optionKey}` : "None of these options work",
         }),
       });
-      const evalInfo = res.evaluation;
       if (res.decision) {
-        setVoteFeedback((p) => ({
-          ...p,
-          [proposalId]: `Consensus Reached! Created ${res.decision.decision_code} — Ready for Central Agent Execution.`,
-        }));
+        setFeedback(`Decided: ${res.decision.decision_code}. Work on this can continue.`);
+      } else if (action === "reject") {
+        setFeedback("Recorded. The team needs other options.");
       } else {
-        setVoteFeedback((p) => ({
-          ...p,
-          [proposalId]: `Vote recorded (${res.proposal_status}). Approvals: ${evalInfo.approval_count}/${evalInfo.min_approvals}. Remaining stakeholders: ${evalInfo.missing_stakeholders.length}`,
-        }));
+        const e = res.evaluation || {};
+        setFeedback(
+          `Vote recorded. ${e.approval_count ?? "?"}/${e.min_approvals ?? "?"} votes` +
+            (e.missing_stakeholders?.length ? `, waiting on ${e.missing_stakeholders.length} more.` : "."),
+        );
       }
-      qc.invalidateQueries({ queryKey: ["conflicts"] });
+      ["conflicts", "decisions", "intents"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
       qc.invalidateQueries({ queryKey: ["conflict", c.id] });
-      qc.invalidateQueries({ queryKey: ["decisions"] });
-      qc.invalidateQueries({ queryKey: ["intents"] });
     } catch (err) {
-      setVoteFeedback((p) => ({
-        ...p,
-        [proposalId]: err instanceof Error ? err.message : "Vote failed",
-      }));
+      setFeedback(err instanceof Error ? err.message : "Vote failed");
+    } finally {
+      setBusy(null);
     }
   }
 
-  const prop = c.proposals?.[0];
-  const chosenKey =
-    (prop && selectedOptions[prop.id]) || prop?.selected_option_key || prop?.recommended_option_key || "C";
+  const question = isDirection
+    ? `${c.topic}: this keeps going back and forth. Which way should it go?`
+    : `How should the team resolve "${c.topic}"?`;
 
   return (
-      <div className="cc-card p-5 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold px-2 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400">
-                {c.conflict_code}
-              </span>
-              <StatusBadge value={c.severity} />
-              <StatusBadge value={c.status} />
-            </div>
-            <h2 className="text-lg font-bold mt-2">{c.topic}</h2>
-            <p className="text-xs text-[var(--text-muted)]">{c.conflict_category}</p>
-          </div>
-        </div>
-
-        {/* Stakeholder Sides */}
-        <div>
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2">
-            Conflicting prompts ({c.sides.length})
-          </h3>
-          <div className="grid sm:grid-cols-2 gap-3">
-            {c.sides.map((s: Record<string, any>) => (
-              <div key={s.intent_id} className="p-3 rounded-lg cc-muted border border-[var(--border-subtle)]">
-                <div className="flex items-center gap-2 mb-1.5">
-                  <span
-                    className="w-5 h-5 rounded-full text-white text-[10px] font-bold flex items-center justify-center"
-                    style={{ backgroundColor: s.contributor?.avatar_color || "#2563eb" }}
-                  >
-                    {s.contributor?.full_name?.[0] || "?"}
-                  </span>
-                  <span className="text-xs font-semibold">{s.contributor?.full_name}</span>
-                </div>
-                <p className="text-xs">&ldquo;{s.original_prompt}&rdquo;</p>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* AI Analysis */}
-        {c.analysis && (
-          <div className="p-4 rounded-lg border border-blue-500/30 bg-blue-500/5 space-y-2 text-sm">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold flex items-center gap-1.5 text-blue-600 dark:text-blue-400">
-                <Sparkles className="w-4 h-4" />
-                AI Facilitator & Architect Analysis
-              </span>
-              <span className="text-xs text-[var(--text-muted)]">
-                Confidence: {Math.round(c.analysis.confidence_score * 100)}% • Provider: {c.analysis.provider_used}
-              </span>
-            </div>
-            <p className="text-xs leading-relaxed">{c.analysis.summary}</p>
-            <p className="text-xs text-[var(--text-muted)]">
-              <strong>Actual Disagreement:</strong> {c.analysis.actual_disagreement}
-            </p>
-            <p className="text-xs text-[var(--text-muted)]">
-              <strong>Recommended Resolution:</strong> {c.analysis.recommended_resolution}
-            </p>
-            {c.status === "Needs Clarification" && (
-              <p className="text-xs p-2 rounded border border-amber-500/40 bg-amber-500/10">
-                Low-confidence finding: nothing is blocked. Clarify the intents below; if it turns out to be a real
-                conflict, the team discusses it here.
-              </p>
-            )}
-            {(c.analysis.missing_information || []).length > 0 && (
-              <div className="text-xs text-[var(--text-muted)]">
-                <strong>Missing information:</strong>
-                <ul className="list-disc ml-5">
-                  {c.analysis.missing_information.map((m: string, i: number) => (
-                    <li key={i}>{m}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-            {c.analysis.fallback_reason && (
-              <p className="text-[11px] text-amber-600 dark:text-amber-400">
-                External AI provider failed, offline analysis used instead: {c.analysis.fallback_reason}
-              </p>
-            )}
-          </div>
-        )}
-
-        {/* Multi-Option Resolution Proposal */}
-        {prop && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold">
-                Resolution Proposal (v{prop.version}) — Select Architecture Option
-              </h3>
-              <StatusBadge value={prop.status} />
-            </div>
-            <div className="grid gap-3">
-              {prop.options.map((opt: Record<string, any>) => {
-                const selected = chosenKey === opt.option_key;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() =>
-                      setSelectedOptions((prev) => ({ ...prev, [prop.id]: opt.option_key }))
-                    }
-                    className={`text-left p-3.5 rounded-lg border transition ${
-                      selected
-                        ? "border-blue-500 bg-blue-500/5 ring-1 ring-blue-500"
-                        : "border-[var(--border-subtle)] hover:bg-[var(--bg-muted)]"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <span className="font-semibold text-sm">
-                        Option {opt.option_key}: {opt.title}
-                      </span>
-                      {opt.is_recommended && (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                          AI Recommended
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-[var(--text-muted)] mb-2">{opt.description}</p>
-                    <div className="text-[11px] space-y-1">
-                      <div className="text-emerald-600 dark:text-emerald-400">
-                        + {(opt.pros || []).join(" • ")}
-                      </div>
-                      <div className="text-amber-600 dark:text-amber-400">
-                        - {(opt.cons || []).join(" • ")}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-              <div className="text-xs text-[var(--text-muted)]">
-                Recorded Votes:{" "}
-                {prop.approvals.length === 0
-                  ? "None yet"
-                  : prop.approvals
-                      .map((a: Record<string, any>) => `${a.full_name} (${a.decision_choice} ${a.selected_option_key})`)
-                      .join(", ")}
-              </div>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => castVote(prop.id, "reject", chosenKey)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-rose-500/40 text-rose-600 dark:text-rose-400 text-xs font-semibold hover:bg-rose-500/10"
-                >
-                  <X className="w-3.5 h-3.5" />
-                  Reject Proposal
-                </button>
-                <button
-                  type="button"
-                  onClick={() => castVote(prop.id, "approve", chosenKey)}
-                  className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  Approve Option {chosenKey}
-                </button>
-              </div>
-            </div>
-            {voteFeedback[prop.id] && (
-              <div className="p-2.5 rounded-md bg-blue-500/10 border border-blue-500/30 text-xs">
-                {voteFeedback[prop.id]}
-              </div>
-            )}
-          </div>
+    <div className="cc-card p-5 space-y-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-bold px-2 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400">
+          {c.conflict_code}
+        </span>
+        <StatusBadge value={c.status} />
+        {isDirection && (
+          <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-400">
+            <ArrowLeftRight className="w-3 h-3" />
+            Changed back and forth {Math.max(history.length - 1, 0)} times
+          </span>
         )}
       </div>
+
+      {/* The decision */}
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/40 p-4 space-y-3">
+        <h2 className="text-base font-semibold leading-snug">{question}</h2>
+        {c.analysis?.summary && <p className="text-xs text-[var(--text-muted)]">{c.analysis.summary}</p>}
+
+        {prop ? (
+          <div className="space-y-2">
+            {prop.options.map((opt: Rec) => {
+              const voters = votes.filter((a) => a.decision_choice === "approve" && a.selected_option_key === opt.option_key);
+              const mine = myVote?.decision_choice === "approve" && myVote.selected_option_key === opt.option_key;
+              const chosen = !open && prop.status === "Approved" && prop.selected_option_key === opt.option_key;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={!open || busy !== null}
+                  onClick={() => vote("approve", opt.option_key)}
+                  className={`w-full text-left flex items-start gap-3 p-3 rounded-lg border transition disabled:cursor-default ${
+                    mine || chosen
+                      ? "border-blue-500 bg-blue-500/5 ring-1 ring-blue-500"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-card,transparent)] enabled:hover:bg-[var(--bg-muted)]"
+                  }`}
+                >
+                  <span className="shrink-0 w-7 h-7 rounded-md bg-[var(--bg-muted)] border border-[var(--border-subtle)] flex items-center justify-center text-xs font-bold">
+                    {opt.option_key}
+                  </span>
+                  <span className="flex-1 min-w-0">
+                    <span className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold">{opt.title}</span>
+                      {opt.is_recommended && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                          AI recommends
+                        </span>
+                      )}
+                    </span>
+                    <span className="block text-xs text-[var(--text-muted)] mt-0.5">{opt.description}</span>
+                    {voters.length > 0 && (
+                      <span className="block text-[11px] text-blue-600 dark:text-blue-400 mt-1">
+                        {voters.map((v) => v.full_name || v.username).join(", ")}
+                      </span>
+                    )}
+                  </span>
+                  {(mine || chosen) && <Check className="w-4 h-4 text-blue-500 shrink-0 mt-1.5" />}
+                  {busy === opt.option_key && <span className="text-[11px] text-[var(--text-muted)] mt-1.5">…</span>}
+                </button>
+              );
+            })}
+            {prop.reasoning && (
+              <p className="text-xs text-[var(--text-muted)] flex gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                <span>
+                  <strong>Why option {prop.recommended_option_key}:</strong> {prop.reasoning}
+                </span>
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
+              <span>
+                {open
+                  ? waitingOn.length
+                    ? `Waiting on ${waitingOn.map((p) => p.full_name || p.username).join(", ")}. Work on this is paused until the team decides.`
+                    : "Everyone involved has voted."
+                  : `Proposal ${prop.status.toLowerCase()}.`}
+              </span>
+              {open && (
+                <button type="button" onClick={() => vote("reject")} disabled={busy !== null} className="underline hover:text-rose-500">
+                  None of these work
+                </button>
+              )}
+            </div>
+            {feedback && (
+              <div className="p-2.5 rounded-md bg-blue-500/10 border border-blue-500/30 text-xs">{feedback}</div>
+            )}
+          </div>
+        ) : (
+          <p className="text-xs p-2 rounded border border-amber-500/40 bg-amber-500/10">
+            {c.status === "Needs Clarification"
+              ? "Low-confidence finding: nothing is blocked. Clarify the requests below; if it turns out to be a real conflict, the team decides here."
+              : "No options yet. Re-run the analysis to get options."}
+          </p>
+        )}
+      </div>
+
+      {/* Background */}
+      <details className="group" open={!prop}>
+        <summary className="cursor-pointer list-none flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+          <ChevronRight className="w-3.5 h-3.5 transition group-open:rotate-90" />
+          Background
+        </summary>
+        <div className="mt-3 space-y-4">
+          {history.length > 0 && (
+            <div>
+              <h3 className="text-xs font-semibold mb-2">How it went back and forth</h3>
+              <ol className="relative border-l border-[var(--border-subtle)] ml-2 space-y-3">
+                {history.map((h, i) => (
+                  <li key={i} className="ml-4">
+                    <span className="absolute -left-[5px] mt-1.5 w-2.5 h-2.5 rounded-full bg-amber-500" />
+                    <div className="text-xs">
+                      <strong>{h.who}</strong>{" "}
+                      <span className="text-[var(--text-muted)]">
+                        · {when(h.at)} · {i === 0 ? "original change, merged" : h.merged ? "undid it, merged" : "undid it again, paused"}
+                      </span>
+                    </div>
+                    <p className="text-xs">&ldquo;{h.request}&rdquo;</p>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          )}
+
+          <div>
+            <h3 className="text-xs font-semibold mb-2">Requests involved ({c.sides.length})</h3>
+            <div className="grid sm:grid-cols-2 gap-3">
+              {c.sides.map((s: Rec) => (
+                <div key={s.intent_id} className="p-3 rounded-lg cc-muted border border-[var(--border-subtle)]">
+                  <div className="flex items-center gap-2 mb-1.5">
+                    <span
+                      className="w-5 h-5 rounded-full text-white text-[10px] font-bold flex items-center justify-center"
+                      style={{ backgroundColor: s.contributor?.avatar_color || "#2563eb" }}
+                    >
+                      {s.contributor?.full_name?.[0] || "?"}
+                    </span>
+                    <span className="text-xs font-semibold">{s.contributor?.full_name}</span>
+                    <span className="text-[10px] text-[var(--text-muted)]">{s.status === "Completed" ? "merged" : s.status}</span>
+                  </div>
+                  <p className="text-xs">&ldquo;{s.original_prompt}&rdquo;</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {c.analysis && (
+            <div className="p-4 rounded-lg border border-blue-500/30 bg-blue-500/5 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold flex items-center gap-1.5 text-blue-600 dark:text-blue-400">
+                  <Sparkles className="w-4 h-4" />
+                  AI analysis
+                </span>
+                <span className="text-[var(--text-muted)]">
+                  Confidence {Math.round(c.analysis.confidence_score * 100)}% · {c.analysis.provider_used}
+                </span>
+              </div>
+              {c.analysis.actual_disagreement && (
+                <p><strong>Actual disagreement:</strong> {c.analysis.actual_disagreement}</p>
+              )}
+              {c.analysis.factual_vs_preference && (
+                <p><strong>Fact or preference:</strong> {c.analysis.factual_vs_preference}</p>
+              )}
+              {c.analysis.recommended_resolution && (
+                <p><strong>Suggested resolution:</strong> {c.analysis.recommended_resolution}</p>
+              )}
+              {(c.analysis.missing_information || []).length > 0 && (
+                <div>
+                  <strong>Missing information:</strong>
+                  <ul className="list-disc ml-5">
+                    {c.analysis.missing_information.map((m: string, i: number) => (
+                      <li key={i}>{m}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {c.analysis.fallback_reason && (
+                <p className="text-amber-600 dark:text-amber-400">
+                  External AI provider failed, offline analysis used instead: {c.analysis.fallback_reason}
+                </p>
+              )}
+            </div>
+          )}
+
+          {prop && prop.options.some((o: Rec) => (o.pros || []).length || (o.cons || []).length) && (
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold">Trade-offs per option</h3>
+              {prop.options.map((o: Rec) => (
+                <div key={o.id} className="text-[11px]">
+                  <strong>{o.option_key}. {o.title}</strong>
+                  {(o.pros || []).length > 0 && (
+                    <div className="text-emerald-600 dark:text-emerald-400">+ {o.pros.join(" · ")}</div>
+                  )}
+                  {(o.cons || []).length > 0 && (
+                    <div className="text-amber-600 dark:text-amber-400">− {o.cons.join(" · ")}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </details>
+    </div>
   );
 }

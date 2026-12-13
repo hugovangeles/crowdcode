@@ -6,6 +6,7 @@ from app.models.conflict import (
     DiscussionMessage,
     DiscussionParticipant,
     DiscussionRoom,
+    ReversalEvent,
 )
 from app.models.consensus import Decision, DecisionApproval, ProposalOption, ResolutionProposal
 from app.models.execution import (
@@ -28,6 +29,7 @@ from app.models.state import ProjectState, ProjectStateVersion
 from app.models.tutorial import TutorialSession
 
 __all__ = [
+    "ReversalEvent",
     "AIUsageRecord",
     "AgentLog",
     "AgentRun",
