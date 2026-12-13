@@ -176,7 +176,7 @@ export function AgentRegistryPanel({ projectId }: { projectId: string }) {
         </div>
         {reg.external_agents.length > 0 && (
           <div className="text-xs">
-            <span className="font-semibold">Other opencode agents found (not used by CrowdCode): </span>
+            <span className="font-semibold">Other opencode agents (unused): </span>
             {reg.external_agents.map((e) => e.id).join(", ")}
           </div>
         )}
@@ -198,7 +198,7 @@ export function AgentRegistryPanel({ projectId }: { projectId: string }) {
             <div className="font-semibold">Sources</div>
             {reg.opencode.sources.length === 0 && (
               <p className="text-[var(--text-muted)]">
-                No opencode config found on this machine or in the repository, so CrowdCode uses its own provider settings.
+                No opencode config; using CrowdCode settings.
               </p>
             )}
             {reg.opencode.sources.map((s) => (

@@ -325,7 +325,7 @@ function EventCard({ ev }: { ev: Block }) {
     return (
       <div className="rounded-md border border-[var(--border-subtle)] px-3 py-2 text-xs flex flex-wrap items-center gap-2">
         <CircleDot className="w-3.5 h-3.5 text-blue-500" />
-        <span>Intent registered (L1 + L2 checks ran):</span>
+        <span>Intent:</span>
         <span className="font-semibold">{ev.title}</span>
         <StatusBadge value={ev.status} />
         {ev.relationship && <span className="text-[var(--text-muted)]">relationship: {ev.relationship}</span>}
@@ -355,10 +355,10 @@ function EventCard({ ev }: { ev: Block }) {
         <GitMerge className="w-3.5 h-3.5 shrink-0 mt-0.5" />
         <div>
           {ev.auto && ev.next === "queued"
-            ? "Merging into main automatically: tests and the merge gate run on these exact changes first."
+            ? "Auto-merging into main after tests."
             : ev.next === "queued"
-            ? `Handed off: ${ev.decision_code} is queued. Validation, review and the merge gate run on these exact changes.`
-            : "Handed off: waiting for a product owner to approve the intent (Overview → Requests). It will then run with these changes."}
+            ? `Queued as ${ev.decision_code}.`
+            : "Waiting for owner approval."}
         </div>
       </div>
     );
@@ -706,7 +706,7 @@ export default function SessionsView() {
     const files = override === undefined ? attachments : [];
     if ((!text && !files.length) || running || remoteBusy || !projectId) return;
     if (merging) {
-      setNotice("Merging the last change into main; this session reopens in a moment, then send again.");
+      setNotice("Merging into main… send again in a moment.");
       return;
     }
     let sid = activeId;
@@ -775,7 +775,7 @@ export default function SessionsView() {
         setLive((l) =>
           l.some((it) => it.kind === "error")
             ? l
-            : [...l, { kind: "error", text: "Lost the connection to the agent before it finished. Send your message again." }]
+            : [...l, { kind: "error", text: "Connection lost. Send again." }]
         );
       }
     }
@@ -836,16 +836,16 @@ export default function SessionsView() {
     setNotice("");
     try {
       const res = await apiFetch<any>(`/sessions/${activeId}/${path}`, { method: "POST", body: body ? JSON.stringify(body) : undefined });
-      if (res?.result?.status === "conflict") setNotice(`Sync stopped: ${res.result.files.join(", ")} changed on both sides. Connect a model so the agent can redo your change on the new version.`);
+      if (res?.result?.status === "conflict") setNotice(`Sync stopped: ${res.result.files.join(", ")} changed on both sides. Connect a model to redo it.`);
       if (res?.result?.status === "needs_agent") setNotice("");
-      if (res?.result?.status === "rebased") setNotice("Synced: your change re-applied cleanly on the latest main.");
+      if (res?.result?.status === "rebased") setNotice("Synced with main.");
       if (path === "undo") {
         setFrozen(null);
         if (res?.result?.text) setDraft(res.result.text);
-        setNotice(res?.result?.text ? "Undid the last turn. Your message is back in the box if you want to send it differently." : "Undid the sync.");
+        setNotice(res?.result?.text ? "Undone. Your message is back in the box." : "Undid the sync.");
       }
-      if (res?.result?.next === "awaiting_approval") setNotice("Handed off. A product owner approves the intent next; the pipeline will use these exact changes.");
-      if (res?.result?.next === "queued") setNotice(`Handed off: ${res.result.decision_code} is in the execution queue.`);
+      if (res?.result?.next === "awaiting_approval") setNotice("Waiting for owner approval.");
+      if (res?.result?.next === "queued") setNotice(`Queued as ${res.result.decision_code}.`);
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "Action failed");
     }
@@ -968,7 +968,7 @@ export default function SessionsView() {
             {!readonly && (
               <select
                 className="cc-input !w-auto !py-0.5 !text-[11px] font-mono max-w-[220px]"
-                title="Model for this session (applies from the next message)"
+                title="Model"
                 value={currentModel}
                 disabled={running}
                 onChange={(e) => chooseModel(e.target.value)}
@@ -977,7 +977,7 @@ export default function SessionsView() {
                   {models.data?.default_model ? `Default: ${models.data.default_model.label} (${models.data.default_model.source})` : "Default model"}
                 </option>
                 {currentModel && !(models.data?.models || []).some((m) => m.ref === currentModel) && <option value={currentModel}>{currentModel}</option>}
-                {models.isSuccess && !models.data.models.length && <option disabled>No models yet: add a key in LLM Provision</option>}
+                {models.isSuccess && !models.data.models.length && <option disabled>No models: add a key in LLM Provision</option>}
                 {Object.entries(
                   (models.data?.models || []).reduce<Record<string, Array<{ ref: string; model: string }>>>((acc, m) => {
                     (acc[`${m.provider} · ${m.source}`] ||= []).push(m);
@@ -1012,16 +1012,11 @@ export default function SessionsView() {
               <div className="max-w-md space-y-2">
                 <Bot className="w-8 h-8 mx-auto text-blue-500" />
                 <div className="font-semibold">Talk to the coding agent</div>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Your first message becomes the session&apos;s intent: CrowdCode checks it against approved decisions, the project rule and
-                  everyone else&apos;s work (L0–L2) before any code is written. Then keep chatting: the agent edits files on its own branch,
-                  and every edit is checked live against what teammates are changing right now.
-                </p>
               </div>
             </div>
           ) : readonly ? (
             <div className="space-y-2 text-sm">
-              <p className="text-[var(--text-muted)] text-xs">The conversation stays private. Files this session is changing:</p>
+              <p className="text-[var(--text-muted)] text-xs">Files being changed:</p>
               {(data?.claims || []).map((c: any) => (
                 <div key={c.path} className="text-xs font-mono">
                   {c.path} — lines {c.ranges.map((r: number[]) => (r[0] === r[1] ? r[0] : `${r[0]}-${r[1]}`)).join(", ")}
@@ -1040,7 +1035,7 @@ export default function SessionsView() {
           {hints.length > 0 && (
             <div className={`rounded-md border px-2.5 py-1.5 text-xs ${SEV.medium}`}>
               <div className="font-semibold flex items-center gap-1">
-                <AlertTriangle className="w-3 h-3" /> L0 check while you type (decisions and project rule only)
+                <AlertTriangle className="w-3 h-3" /> Heads-up
               </div>
               {hints.map((h, i) => (
                 <div key={i}>{h.message}</div>
@@ -1052,8 +1047,8 @@ export default function SessionsView() {
               <div className="font-semibold flex items-center gap-1.5">
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
                 {data.redo.mode === "redo"
-                  ? "Resolving the conflicts did not work: the change is redone on the latest main"
-                  : `Main changed the same lines as this session: ${data.redo.files.join(", ")}`}
+                  ? "Redoing on latest main"
+                  : `Main also changed: ${data.redo.files.join(", ")}`}
               </div>
               {(data.redo.upstream || []).map((u: any) => (
                 <div key={u.sha} className="text-[var(--text-muted)]">
@@ -1063,16 +1058,14 @@ export default function SessionsView() {
               ))}
               <div className="text-[var(--text-muted)]">
                 {data.redo.mode === "redo" ? (
-                  <>The session is back on the latest main with a clean tree. The agent implements this session&apos;s goal again on top of it.</>
+                  <>Reset to latest main; the agent redoes the change.</>
                 ) : (
                   <>
-                    Your session was rebased onto the latest main.
-                    {data.redo.auto_resolved ? ` ${data.redo.auto_resolved} mechanical conflict(s) were resolved automatically.` : ""} The
-                    agent resolves only the hunks that are left; if that fails, it redoes the change on the new main.
+                    Rebased onto main.
+                    {data.redo.auto_resolved ? ` ${data.redo.auto_resolved} auto-resolved.` : ""}
                   </>
                 )}{" "}
-                If the two goals really contradict, it opens a conflict for the team instead.
-                {data.redo.started && remoteBusy && <> The agent is working on it now.</>}
+                {data.redo.started && remoteBusy && <> Working…</>}
               </div>
               <div className="flex gap-2 pt-0.5">
                 {!remoteBusy && (
@@ -1111,7 +1104,7 @@ export default function SessionsView() {
             <button
               type="button"
               aria-label="Attach images or files"
-              title="Attach images or files (you can also paste or drop them)"
+              title="Attach files"
               onClick={() => fileInputRef.current?.click()}
               className="p-2 rounded-lg border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
             >
@@ -1130,12 +1123,12 @@ export default function SessionsView() {
               rows={draft.split("\n").length > 2 ? 5 : 2}
               placeholder={
                 merging
-                  ? "Merging the last change into main… you can keep typing; send once it reopens."
+                  ? "Merging into main…"
                   : !canChat && activeId
-                  ? "This session is no longer active. Type here to start a new session."
+                  ? "Start a new session…"
                   : activeId && messages.length
-                    ? "Reply to the agent… (Enter to send, Shift+Enter for a new line)"
-                    : "Describe the change you want (e.g. “Add a contact form with name and email to the site footer”)"
+                    ? "Reply…"
+                    : "Describe a change…"
               }
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
@@ -1258,7 +1251,7 @@ export default function SessionsView() {
                     disabled={!(data.files || []).length || running}
                     onClick={() => act("handoff")}
                     className="px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
-                    title="Validation, AI review, PR and merge gate run on these exact changes"
+                    title="Ship these changes"
                   >
                     <GitMerge className="w-3.5 h-3.5" /> {data.auto_merge ? "Merge now" : "Hand off to merge"}
                   </button>
@@ -1269,7 +1262,7 @@ export default function SessionsView() {
                     type="button"
                     disabled={running || !data.can_undo}
                     onClick={() => act("undo")}
-                    title="Restore the files to before the last turn (or the last sync)"
+                    title="Undo last turn"
                     className="px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] text-xs inline-flex items-center gap-1 disabled:opacity-50"
                   >
                     <Undo2 className="w-3.5 h-3.5" /> Undo

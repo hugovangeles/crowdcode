@@ -26,7 +26,7 @@ export default function RepositoryPage() {
 
   return (
     <AuthGate>
-      <AppShell description="The repository the Central Coding Agent writes to, its files and its commit history.">
+      <AppShell>
         <div className="space-y-6">
 
           <div className="cc-card p-4 space-y-3">

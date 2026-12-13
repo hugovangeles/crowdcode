@@ -11,25 +11,25 @@ const MODES: Array<{ key: RepoMode; label: string; icon: typeof Github; hint: st
     key: "local_path",
     label: "Local folder",
     icon: FolderOpen,
-    hint: "A folder on the machine running the CrowdCode backend (where the agent runs): an existing git repository, or a folder where CrowdCode creates a new one.",
+    hint: "A folder on the backend machine: an existing repo or a new one.",
   },
   {
     key: "github",
     label: "GitHub",
     icon: Github,
-    hint: "Cloned onto the backend machine, then the agent pushes task branches and opens pull requests on GitHub.",
+    hint: "Cloned locally; the agent pushes branches and opens PRs.",
   },
   {
     key: "git",
     label: "Other git remote",
     icon: Server,
-    hint: "Any https or ssh remote (GitLab, Bitbucket, self-hosted), cloned onto the backend machine.",
+    hint: "Any https or ssh remote.",
   },
   {
     key: "local_git",
     label: "Managed by CrowdCode",
     icon: GitBranch,
-    hint: "No remote: CrowdCode keeps a private git repository with a starter codebase.",
+    hint: "No remote; CrowdCode hosts the repo.",
   },
 ];
 
@@ -363,10 +363,10 @@ export function RepoFields({ value, onChange }: { value: RepoDraft; onChange: (d
                     Create a new git repository here
                     <span className="block text-[11px] text-[var(--text-muted)]">
                       {!newRepo.exists
-                        ? "The folder is created, with a README as the first commit."
+                        ? "Created with a README."
                         : newRepo.existing_files
-                          ? `The ${newRepo.existing_files} file(s) already in it become the first commit (.gitignore is respected).`
-                          : "The folder is empty: a README becomes the first commit."}
+                          ? `${newRepo.existing_files} existing file(s) become the first commit.`
+                          : "Empty: a README becomes the first commit."}
                     </span>
                   </span>
                 </label>
@@ -390,8 +390,7 @@ export function RepoFields({ value, onChange }: { value: RepoDraft; onChange: (d
             )}
             {!info && !inspect.loading && (
               <span className="text-[var(--text-muted)]">
-                Must be a git repository with at least one commit and no uncommitted changes. The agent works in
-                separate worktrees and merges approved work into the branch below, in this folder.
+                A git repo with at least one commit and a clean tree.
               </span>
             )}
           </div>
@@ -453,9 +452,6 @@ export function RepoFields({ value, onChange }: { value: RepoDraft; onChange: (d
               placeholder={mode === "github" ? "github_pat_… (needs Contents + Pull requests: read and write)" : ""}
               autoComplete="off"
             />
-            <p className="text-[11px] text-[var(--text-muted)] mt-1">
-              Optional for public or ssh repos. Without a token the agent cannot push over https. Stored encrypted.
-            </p>
           </div>
           {mode === "github" && (
             <div>
@@ -474,7 +470,7 @@ export function RepoFields({ value, onChange }: { value: RepoDraft; onChange: (d
 
       {mode !== "local_git" && (
         <div>
-          <label className="block text-xs font-medium mb-1">Protected branch the agent merges into</label>
+          <label className="block text-xs font-medium mb-1">Merge into branch</label>
           {mode === "local_path" && branches.length > 0 ? (
             <select className="cc-select font-mono" value={value.branch} onChange={(e) => set({ branch: e.target.value })}>
               {branches.map((b) => (
@@ -567,13 +563,13 @@ export function describeRepo(repo: Partial<ConnectedRepo> | undefined | null) {
     case "github":
       return {
         label: `GitHub · ${repo.repo_name}`,
-        detail: repo.connection_status === "connected" ? "Agent can push and open PRs" : "Read-only: add a token so the agent can push",
+        detail: repo.connection_status === "connected" ? "Agent can push and open PRs" : "Read-only: add a token to push",
         ok: repo.connection_status === "connected",
       };
     case "git":
       return {
         label: repo.remote_url || repo.repo_name || "git remote",
-        detail: repo.connection_status === "connected" ? "Agent pushes to this remote" : "Read-only: add a token so the agent can push",
+        detail: repo.connection_status === "connected" ? "Agent pushes to this remote" : "Read-only: add a token to push",
         ok: repo.connection_status === "connected",
       };
     case "local_path":
@@ -581,7 +577,7 @@ export function describeRepo(repo: Partial<ConnectedRepo> | undefined | null) {
     default:
       return {
         label: repo.repo_name || "Managed repository",
-        detail: "Managed by CrowdCode, no remote connected yet",
+        detail: "Managed by CrowdCode",
         ok: false,
       };
   }

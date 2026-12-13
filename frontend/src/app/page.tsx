@@ -91,7 +91,7 @@ export default function OverviewPage() {
 
   return (
     <AuthGate>
-      <AppShell description="What needs your attention in this project right now.">
+      <AppShell>
         {noProjects ? (
           <EmptyProjects />
         ) : (
@@ -108,9 +108,9 @@ export default function OverviewPage() {
                   )}
                   <div className="min-w-0">
                     <h2 className="text-xl font-bold tracking-tight truncate">{project?.name || "Overview"}</h2>
-                    <p className="text-sm text-[var(--text-muted)] mt-0.5 line-clamp-2 max-w-2xl">
-                      {project?.description || "What needs attention, and where the Central Coding Agent writes code."}
-                    </p>
+                    {project?.description && (
+                      <p className="text-sm text-[var(--text-muted)] mt-0.5 line-clamp-2 max-w-2xl">{project.description}</p>
+                    )}
                     {project && (
                       <div className="flex flex-wrap items-center gap-2 mt-2.5">
                         <StatusBadge value={project.status} />
@@ -182,7 +182,6 @@ export default function OverviewPage() {
                 href="/history?tab=decisions"
                 label="Decisions"
                 value={(decisions.data || []).length}
-                sub="Traceable to project state"
                 icon={FileCheck2}
                 tone="emerald"
               />
@@ -292,7 +291,7 @@ export default function OverviewPage() {
                     {wsEvents.length === 0 ? (
                       <div className="py-6 flex flex-col items-center gap-1.5 text-center">
                         <Radio className="w-6 h-6 text-[var(--text-muted)] opacity-50" />
-                        <p className="text-xs text-[var(--text-muted)]">Listening. Project events show up here as they happen.</p>
+                        <p className="text-xs text-[var(--text-muted)]">No events yet.</p>
                       </div>
                     ) : (
                       <ol className="relative border-l border-[var(--border-subtle)] ml-1 space-y-2.5 max-h-56 overflow-y-auto">
@@ -337,7 +336,7 @@ function StatCard({
   href: string;
   label: string;
   value: number;
-  sub: string;
+  sub?: string;
   icon: typeof Inbox;
   tone: keyof typeof TONES;
 }) {
@@ -355,7 +354,7 @@ function StatCard({
       <div>
         <div className="text-3xl font-bold tracking-tight tabular-nums">{value}</div>
         <div className="text-sm font-medium mt-0.5">{label}</div>
-        <div className="text-xs text-[var(--text-muted)] mt-0.5">{sub}</div>
+        {sub && <div className="text-xs text-[var(--text-muted)] mt-0.5">{sub}</div>}
       </div>
     </Link>
   );
@@ -402,9 +401,6 @@ function EmptyProjects() {
           <GitBranch className="w-6 h-6" />
         </span>
         <h1 className="text-lg font-bold">Create your first project</h1>
-        <p className="text-sm text-[var(--text-muted)] max-w-md">
-          A project ties your team&rsquo;s prompts, decisions and the repository the Central Coding Agent writes to.
-        </p>
         <button
           type="button"
           onClick={openNewProjectDialog}

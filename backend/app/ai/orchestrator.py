@@ -462,17 +462,14 @@ def _local_conflict_detector(
             data={
                 "relationship": "conflict",
                 "conflicting_intent_ids": ids,
-                "topic": f"Contradictory requirements: {subject}"[:120],
+                "topic": subject[:120],
                 "conflict_category": "Business Logic Conflict",
                 "conflict_type": "business_logic",
                 "severity": "Medium" if confidence >= 0.6 else "Low",
                 "confidence_score": confidence,
-                "summary": (
-                    "One requirement mandates a behaviour that another requirement forbids. "
-                    "Both cannot be implemented as written."
-                ),
+                "summary": f"{subject}: required vs forbidden"[:160],
                 "evidence": [new_text.strip()[:240], other_text_of(other)[:240]],
-                "actual_disagreement": f"Whether the system must or must not: {subject}.",
+                "actual_disagreement": f"Must or must not: {subject}.",
                 "factual_vs_preference": (
                     "Factual: the two statements are logically contradictory as written. "
                     "Preference: which behaviour the team wants, or under which conditions each applies."
@@ -486,15 +483,15 @@ def _local_conflict_detector(
                     "Business priority between the two requirements.",
                 ],
                 "potential_consequences": "Implementing both naively produces inconsistent behaviour or one silently overriding the other.",
-                "recommended_resolution": "Clarify scope first; if both apply everywhere, the decision makers must choose one.",
+                "recommended_resolution": "Split by scope; otherwise pick one.",
                 "recommended_next_step": (
                     "Request clarification from both contributors" if confidence < 0.6 else "Open a discussion room and vote"
                 ),
                 "options": [
                     {
                         "option_key": "A",
-                        "title": "Adopt the first requirement",
-                        "description": f"Implement: {other_text_of(other)[:200]}",
+                        "title": "Keep the earlier one",
+                        "description": other_text_of(other)[:120],
                         "architecture_impact": "The later requirement is rejected.",
                         "pros": ["Keeps existing commitment"],
                         "cons": ["The other contributor's goal is not met"],
@@ -503,8 +500,8 @@ def _local_conflict_detector(
                     },
                     {
                         "option_key": "B",
-                        "title": "Adopt the new requirement",
-                        "description": f"Implement: {new_text.strip()[:200]}",
+                        "title": "Take the new one",
+                        "description": new_text.strip()[:120],
                         "architecture_impact": "The earlier requirement is rejected.",
                         "pros": ["Reflects the newest input"],
                         "cons": ["The earlier contributor's goal is not met"],
@@ -513,8 +510,8 @@ def _local_conflict_detector(
                     },
                     {
                         "option_key": "C",
-                        "title": "Scope both requirements explicitly",
-                        "description": "Apply each requirement to an explicitly defined scope (endpoint, role, environment) so they no longer overlap.",
+                        "title": "Split by scope",
+                        "description": "Each applies to its own endpoint, role or environment.",
                         "architecture_impact": "Adds a configuration or routing rule that decides which behaviour applies.",
                         "pros": ["Can satisfy both stakeholders when their scopes really differ"],
                         "cons": ["More configuration and test surface"],
@@ -657,7 +654,12 @@ CONFLICT_DETECTOR_PROMPT = (
     "existing_intents may also list the change requests teammates made in their agent sessions, including ones already "
     "merged into main (status 'merged'). A new request that reverses or contradicts one of those on the same element or "
     "behaviour (make X bigger vs make X smaller, show vs hide, blue vs red) is a business_logic conflict, even when it was "
-    "already merged: the team has to decide which one wins."
+    "already merged: the team has to decide which one wins. "
+    "Be terse, in the contributors' language. summary is one short line naming the clash, not a sentence about intents "
+    "(e.g. 「關於我們」字體：放大 vs 縮小), about 15 words at most. topic is 2-5 words. Each option title is 2-5 words; each "
+    "option description is one short clause on what happens if chosen (about 12 words at most). recommended_resolution and "
+    "actual_disagreement are one short sentence each. Never restate both intents in full and skip filler such as "
+    "'the new intent', 'an existing intent' or 'implement'."
 )
 
 FACILITATOR_PROMPT = (

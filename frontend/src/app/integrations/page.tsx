@@ -35,7 +35,7 @@ export default function IntegrationsPage() {
       }),
     });
     setSecrets((p) => ({ ...p, [item.provider_name]: "" }));
-    setMsg(`Saved encrypted configuration for ${item.display_name}.`);
+    setMsg(`Saved ${item.display_name}.`);
     qc.invalidateQueries({ queryKey: ["integrations", activeProjectId] });
   }
 
@@ -71,7 +71,7 @@ export default function IntegrationsPage() {
 
   return (
     <AuthGate>
-      <AppShell description="Connect the AI model providers CrowdCode uses. Keys are encrypted at rest and never exposed in logs or the browser.">
+      <AppShell>
         <div className="space-y-6">
 
           {msg && <div className="p-2.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-xs">{msg}</div>}
@@ -129,9 +129,9 @@ export default function IntegrationsPage() {
                       <div className="text-[11px] text-[var(--text-muted)]">
                         {item.has_secret
                           ? live?.list?.length
-                            ? `${live.list.length} models available to this key.`
-                            : "Open the list to load every model this key can use."
-                          : "Suggested models. Save a key to see every model your account can use."}
+                            ? `${live.list.length} models.`
+                            : ""
+                          : "Suggested models."}
                       </div>
                       {live?.error && <div className="text-xs text-amber-500">{live.error}</div>}
                       {tests[item.provider_name] && tests[item.provider_name] !== "running" && (

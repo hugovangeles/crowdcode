@@ -514,7 +514,7 @@ def open_semantic_conflict(
         user_ids=list(participant_ids),
         event_type="conflict.detected" if blocking else "conflict.clarification_requested",
         title=f"{conflict_obj.conflict_code}: {conflict_obj.topic}"[:250],
-        body=cdata.get("summary") or "A semantic conflict requires stakeholder consensus.",
+        body=cdata.get("summary") or "Needs a team decision.",
         resource_type="conflict",
         resource_id=str(conflict_obj.id),
         dedup_prefix=f"conflict:{conflict_obj.id}:v{conflict_obj.version}",

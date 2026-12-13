@@ -62,12 +62,8 @@ export default function ExecutionQueueView() {
           <div>
             <h2 className="text-base font-semibold flex items-center gap-2">
               <Cpu className="w-5 h-5 text-blue-500" />
-              Central Coding Agent Execution Queue
+              Execution queue
             </h2>
-            <p className="text-sm text-[var(--text-muted)]">
-              Only approved Decision Records enter this queue. A background worker picks tasks up automatically (priority or FIFO),
-              each in its own Git worktree, followed by tests, security checks and an advisory AI review.
-            </p>
           </div>
 
           {actionError && (
@@ -94,7 +90,7 @@ export default function ExecutionQueueView() {
                   {(tasks.data || []).length === 0 ? (
                     <tr>
                       <td colSpan={7} className="text-center py-6 text-[var(--text-muted)]">
-                        Queue empty. Approve a proposal or intent, then dispatch it from Decision History.
+                        Queue empty.
                       </td>
                     </tr>
                   ) : (
@@ -163,7 +159,7 @@ export default function ExecutionQueueView() {
                                 type="button"
                                 onClick={() => resolveWithAgent(t.id)}
                                 className="px-2 py-1 rounded bg-amber-600 text-white text-xs whitespace-nowrap"
-                                title="Send the change back to its agent session: it moves onto the latest branch and the agent redoes it"
+                                title="Redo on latest main"
                               >
                                 Resolve with agent
                               </button>
@@ -225,7 +221,7 @@ export default function ExecutionQueueView() {
                     {(detail.data.validation_runs || []).map((v: Record<string, any>) => (
                       <div key={v.id} className="flex items-center gap-2">
                         <StatusBadge value={v.status} />
-                        <span>{v.run_type === "pre_merge" ? "Pre-merge (after integrating latest main)" : "Task branch"}</span>
+                        <span>{v.run_type === "pre_merge" ? "Pre-merge" : "Task branch"}</span>
                         <span className="text-[var(--text-muted)]">
                           {v.passed_checks}/{v.total_checks} passed · {String(v.target_commit_sha || "").slice(0, 8)}
                         </span>
@@ -269,7 +265,7 @@ export default function ExecutionQueueView() {
                     </div>
                   ))}
                 </div>
-                <h2 className="text-sm font-semibold pt-2 border-t border-[var(--border-subtle)]">Code Changes & Diffs (from git)</h2>
+                <h2 className="text-sm font-semibold pt-2 border-t border-[var(--border-subtle)]">Diffs</h2>
                 {(detail.data.code_changes || []).map((ch: Record<string, any>, i: number) => (
                   <div key={i} className="space-y-1">
                     <div className="text-xs font-mono font-semibold flex items-center justify-between">

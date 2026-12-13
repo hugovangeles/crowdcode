@@ -45,7 +45,7 @@ export function ProjectRuleCard({ projectId }: { projectId: string }) {
       await apiFetch(`/projects/${projectId}`, { method: "PATCH", body: JSON.stringify({ project_rule: draft }) });
       await qc.invalidateQueries({ queryKey: ["project-detail", projectId] });
       setDraft(null);
-      setMsg("Saved. Every agent now receives the updated rule.");
+      setMsg("Saved.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Save failed");
     } finally {
@@ -59,7 +59,7 @@ export function ProjectRuleCard({ projectId }: { projectId: string }) {
     try {
       const res = await apiFetch<Row>(`/projects/${projectId}/project-rule/sync`, { method: "POST" });
       if (!res.synced) setMsg(`Not synced: ${res.reason}`);
-      else if (!res.changed) setMsg(`AGENTS.md on ${res.branch} already matches the project rule.`);
+      else if (!res.changed) setMsg(`AGENTS.md already up to date.`);
       else
         setMsg(
           `Committed AGENTS.md to ${res.branch} (${String(res.commit_sha).slice(0, 8)})` +
@@ -80,10 +80,6 @@ export function ProjectRuleCard({ projectId }: { projectId: string }) {
             <BookText className="w-4 h-4 text-blue-500" />
             Project rule
           </h2>
-          <p className="text-xs text-[var(--text-muted)] mt-0.5 max-w-3xl">
-            Standing rules for this project, like CLAUDE.md. Every CrowdCode agent receives them, the draft check warns when a
-            prompt contradicts them, and syncing writes them to <code>AGENTS.md</code> so opencode reads them too.
-          </p>
         </div>
         {canEdit && !editing && (
           <button
@@ -120,7 +116,7 @@ export function ProjectRuleCard({ projectId }: { projectId: string }) {
         ) : (
           <p className="text-xs text-[var(--text-muted)] py-2">
             No project rule yet.{" "}
-            {canEdit ? "Add one so every agent follows the same standards." : "A project admin can add one."}
+            None yet.
           </p>
         )}
 

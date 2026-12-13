@@ -70,10 +70,6 @@ export function NewProjectWizard({ open, onClose }: { open: boolean; onClose: ()
         </div>
         <div className="pt-3 border-t border-[var(--border-subtle)]">
           <div className="text-xs font-semibold mb-1">Repository</div>
-          <p className="text-[11px] text-[var(--text-muted)] mb-3">
-            The Central Coding Agent reads and writes this repository on the machine running CrowdCode. Each approved
-            decision is implemented on its own branch and merged into the protected branch only through the merge gate.
-          </p>
           <RepoFields value={repo} onChange={setRepo} />
         </div>
         {error && <p className="text-xs text-rose-500 whitespace-pre-wrap">{error}</p>}

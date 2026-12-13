@@ -46,7 +46,7 @@ export function FootprintPanel({ intentId }: { intentId: string }) {
           <RefreshCw className="w-3 h-3" /> Re-explore
         </button>
       </div>
-      {!fp && <p>No footprint yet. Re-explore to build one.</p>}
+      {!fp && <p>No footprint yet.</p>}
       {fp && (
         <>
           {fp.notes && <p className="text-amber-600 dark:text-amber-400">{fp.notes}</p>}
@@ -82,7 +82,7 @@ export function FootprintPanel({ intentId }: { intentId: string }) {
             ))}
           </Section>
           {fp.invariants.length > 0 && (
-            <Section title="Invariants this intent assumes or changes">
+            <Section title="Invariants">
               {fp.invariants.map((inv) => (
                 <li key={inv}>{inv}</li>
               ))}

@@ -54,7 +54,7 @@ export default function AgentSettingsPage() {
 
   return (
     <AuthGate>
-      <AppShell description="Choose how approved work is run, one task at a time or in parallel, and see which coding agents are available.">
+      <AppShell>
         <div className="space-y-6">
 
           {msg && <div className="p-2.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-xs">{msg}</div>}
@@ -62,14 +62,14 @@ export default function AgentSettingsPage() {
           {settings && (
             <div className="cc-card p-5 grid md:grid-cols-3 gap-4">
               <div>
-                <label className="block text-xs font-semibold mb-1">Execution Mode</label>
+                <label className="block text-xs font-semibold mb-1">Execution</label>
                 <select
                   className="cc-select"
                   value={settings.execution_mode}
                   onChange={(e) => updateSettings({ execution_mode: e.target.value })}
                 >
-                  <option value="strict_sequential">Mode A: Strict Sequential (Default)</option>
-                  <option value="controlled_parallel">Mode B: Controlled Parallel (Worktrees)</option>
+                  <option value="strict_sequential">One at a time</option>
+                  <option value="controlled_parallel">Parallel</option>
                 </select>
               </div>
               <div>
@@ -79,12 +79,9 @@ export default function AgentSettingsPage() {
                   value={settings.auto_merge === false ? "manual" : "auto"}
                   onChange={(e) => updateSettings({ auto_merge: e.target.value === "auto" })}
                 >
-                  <option value="auto">Automatic: each finished change merges by itself (default)</option>
-                  <option value="manual">Manual: hand off, then a product owner approves</option>
+                  <option value="auto">Automatic</option>
+                  <option value="manual">Manual approval</option>
                 </select>
-                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                  Automatic still runs the tests and the merge gate first; a real intent conflict always stops for the team.
-                </p>
               </div>
               <div>
                 <label className="block text-xs font-semibold mb-1">Reasoning model</label>
@@ -102,14 +99,9 @@ export default function AgentSettingsPage() {
                   </select>
                 ) : (
                   <select className="cc-select" value="auto" disabled>
-                    <option value="auto">CrowdCode Local Semantic Analyzer (no LLM connected)</option>
+                    <option value="auto">Offline (no model connected)</option>
                   </select>
                 )}
-                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                  {llmConnected
-                    ? "Used for intent analysis, conflict checks and reviews. Models come from the keys in LLM Provision."
-                    : "Connect a key in LLM Provision to use a real model. The offline analyzer is only used until then."}
-                </p>
               </div>
               <div>
                 <label className="block text-xs font-semibold mb-1">Central Coding Agent</label>
@@ -126,10 +118,6 @@ export default function AgentSettingsPage() {
                       </option>
                     ))}
                 </select>
-                <p className="mt-1 text-[11px] text-[var(--text-muted)]">
-                  The CrowdCode Agent writes the code with the model from LLM Provision. If its engine is missing on the server,
-                  the built-in fallback agent takes over and the task log says so.
-                </p>
               </div>
             </div>
           )}
@@ -137,7 +125,7 @@ export default function AgentSettingsPage() {
           {activeProjectId && <AgentRegistryPanel projectId={activeProjectId} />}
 
           <div className="cc-card p-5 space-y-3">
-            <h2 className="text-sm font-semibold">Provider Adapter Diagnostics (Real Runtime Checks)</h2>
+            <h2 className="text-sm font-semibold">Diagnostics</h2>
             <div className="grid md:grid-cols-2 gap-3">
               {(capsQuery.data || []).map((ag) => (
                 <div key={ag.id} className="p-3.5 rounded-lg border border-[var(--border-subtle)] space-y-1.5">

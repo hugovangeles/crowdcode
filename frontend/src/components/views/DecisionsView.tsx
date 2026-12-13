@@ -32,7 +32,7 @@ export default function DecisionsView() {
         body: JSON.stringify({ priority: 90, auto_run: autoRun }),
       });
       qc.invalidateQueries({ queryKey: ["tasks"] });
-      setFeedback(`Dispatched to Execution Queue (${res.task.status})`);
+      setFeedback(`Queued (${res.task.status})`);
       if (autoRun) router.push("/execution?tab=tasks");
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : "Failed to dispatch");
@@ -58,11 +58,8 @@ export default function DecisionsView() {
           <div>
             <h2 className="text-base font-semibold flex items-center gap-2">
               <FileCheck2 className="w-5 h-5 text-emerald-500" />
-              Immutable Decision History
+              Decisions
             </h2>
-            <p className="text-sm text-[var(--text-muted)]">
-              Every approved Decision Record is versioned, never overwritten, and serves as the sole authorization for Central Agent coding.
-            </p>
           </div>
 
           {feedback && (
@@ -71,7 +68,7 @@ export default function DecisionsView() {
 
           {(decisions.data || []).length === 0 ? (
             <div className="cc-card p-8 text-center text-sm text-[var(--text-muted)]">
-              No Decision Records yet. Reach stakeholder consensus in the Conflict Center or approve a Ready intent.
+              No decisions yet.
             </div>
           ) : (
             <div className="space-y-4">
@@ -103,7 +100,7 @@ export default function DecisionsView() {
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold"
                         >
                           <Play className="w-3.5 h-3.5" />
-                          Execute via Central Coding Agent
+                          Run
                         </button>
                       </div>
                     )}
@@ -134,7 +131,7 @@ export default function DecisionsView() {
           <ModalDialog
             open={!!supersedeId}
             onClose={() => setSupersedeId(null)}
-            title="Supersede Decision (Preserves Historical Record)"
+            title="Supersede"
           >
             <form onSubmit={submitSupersede} className="space-y-3">
               <div>

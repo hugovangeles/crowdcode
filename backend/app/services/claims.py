@@ -312,10 +312,7 @@ def record_l4_conflict(
     for iid in (ia.id, ib.id):
         conflict.intent_links.append(ConflictIntent(intent_id=iid, role_in_conflict="live_edit_overlap"))
     where = f"lines {_fmt_ranges([hit])}" if hit else ", ".join(symbols[:3])
-    summary = (
-        f"Two agent sessions are editing the same code right now ({path}, {where}). Caught while coding, "
-        "before either change reached a pull request."
-    )
+    summary = f"Two sessions editing {path} ({where})."
     db.add(
         ConflictAnalysis(
             conflict_id=conflict.id,

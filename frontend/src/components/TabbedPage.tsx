@@ -40,7 +40,7 @@ function Tabs({ tabs }: { tabs: TabDef[] }) {
   );
 }
 
-export function TabbedPage(props: { title: string; subtitle: string; tabs: TabDef[] }) {
+export function TabbedPage(props: { title: string; subtitle?: string; tabs: TabDef[] }) {
   return (
     <AuthGate>
       <AppShell title={props.title} description={props.subtitle}>

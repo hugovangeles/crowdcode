@@ -131,7 +131,7 @@ export function DiscussionThread({ roomId }: { roomId: string }) {
         <textarea
           className="cc-textarea"
           rows={2}
-          placeholder="Share clarification, SLA constraints, or @mention a teammate... (Enter to send, Shift+Enter for a new line)"
+          placeholder="Message…"
           value={message}
           onChange={(e) => setMessage(e.target.value)}
           onKeyDown={(e) => {
@@ -149,7 +149,7 @@ export function DiscussionThread({ roomId }: { roomId: string }) {
               checked={invokeAi}
               onChange={(e) => setInvokeAi(e.target.checked)}
             />
-            Ask the AI to chime in (one or two lines)
+            Ask AI
           </label>
           <button
             type="submit"

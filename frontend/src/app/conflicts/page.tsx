@@ -81,7 +81,7 @@ export default function ConflictsPage() {
 
   return (
     <AuthGate>
-      <AppShell description="When prompts contradict each other, CrowdCode opens a discussion room for that conflict with a summary and AI-suggested options. Open one to discuss and vote.">
+      <AppShell>
         <div className="space-y-6">
           {(hot.data?.files || []).length > 0 && (
             <section className="cc-card p-4 space-y-2">
@@ -89,10 +89,6 @@ export default function ConflictsPage() {
                 <Flame className="w-4 h-4 text-orange-500" />
                 <h2 className="text-sm font-semibold">Hot shared files</h2>
               </div>
-              <p className="text-xs text-[var(--text-muted)]">
-                Many independent changes touch these files (routers, config, registries). Two intents that only meet here are not
-                flagged as a conflict, and pure additions are merged automatically. Splitting them cuts merge conflicts further.
-              </p>
               <ul className="space-y-1.5">
                 {(hot.data?.files || []).slice(0, 8).map((h) => (
                   <li key={h.path} className="text-xs">
@@ -111,7 +107,7 @@ export default function ConflictsPage() {
 
           {list.length === 0 ? (
             <div className="cc-card p-8 text-center text-sm text-[var(--text-muted)]">
-              No conflicts detected yet. Contradictory prompts submitted under Prompts show up here.
+              No conflicts.
             </div>
           ) : (
             <>

@@ -52,11 +52,11 @@ export default function RepositoryView({ section }: { section: "prs" | "code" })
       const res = await apiFetch<Record<string, any>>(`/pull-requests/${prId}/merge`, { method: "POST" });
       setGateMsg(
         res.merged
-          ? `Merged into protected main branch (${res.commit_sha?.slice(0, 8)}) after re-validating against the latest main. Validated Project State updated.`
+          ? `Merged into main (${res.commit_sha?.slice(0, 8)}).`
           : res.conflict
-            ? `Merge stopped: Git conflict in ${(res.conflict_files || []).join(", ") || "unknown files"}. Nothing was overwritten. ${res.resolution || ""}`
+            ? `Merge stopped: conflict in ${(res.conflict_files || []).join(", ") || "unknown files"}. ${res.resolution || ""}`
             : res.validation_failed
-              ? "Merge stopped: after integrating the latest main, validation failed. See the task in the Tasks tab and retry it."
+              ? "Merge stopped: validation failed on latest main. Retry from Tasks."
               : `Merge not completed: ${JSON.stringify(res)}`
       );
       qc.invalidateQueries({ queryKey: ["pull-requests"] });
@@ -83,7 +83,7 @@ export default function RepositoryView({ section }: { section: "prs" | "code" })
           <div className="cc-card p-5 space-y-4">
             <h2 className="text-base font-semibold">Pull Requests & Merge Gate</h2>
             {(prsQuery.data || []).length === 0 ? (
-              <p className="text-xs text-[var(--text-muted)]">No pull requests yet. Run a task in the Tasks tab first.</p>
+              <p className="text-xs text-[var(--text-muted)]">No pull requests yet.</p>
             ) : (
               <div className="space-y-4">
                 {(prsQuery.data || []).map((pr) => (
@@ -193,7 +193,7 @@ export default function RepositoryView({ section }: { section: "prs" | "code" })
                   {repoQuery.data.selected_file?.path || selectedFile}
                 </div>
                 <pre className="text-xs p-3 rounded-lg cc-muted overflow-x-auto max-h-[30rem]">
-                  {repoQuery.data.selected_file?.content || "Select a file from the repository tree."}
+                  {repoQuery.data.selected_file?.content || "Select a file."}
                 </pre>
               </div>
             </div>

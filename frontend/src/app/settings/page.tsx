@@ -59,16 +59,16 @@ export default function SettingsPage() {
 
   return (
     <AuthGate>
-      <AppShell description="How changes get approved in this project, and how CrowdCode looks for you.">
+      <AppShell>
         <div className="space-y-6">
 
           {saved && <div className="p-2.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-xs">{saved}</div>}
 
           <div className="cc-card p-5 space-y-4">
-            <h2 className="text-sm font-semibold">Consensus Approval Policy</h2>
+            <h2 className="text-sm font-semibold">Approval</h2>
             <div className="grid md:grid-cols-2 gap-4 text-sm">
               <div>
-                <label className="block text-xs font-medium mb-1">Minimum Approvals Required</label>
+                <label className="block text-xs font-medium mb-1">Minimum approvals</label>
                 <input
                   type="number"
                   min={1}
@@ -88,7 +88,7 @@ export default function SettingsPage() {
                   }
                 />
                 <label htmlFor="req-stakeholders" className="text-xs font-medium">
-                  Require all conflicting stakeholders to approve resolution
+                  All parties must approve
                 </label>
               </div>
             </div>
@@ -96,10 +96,7 @@ export default function SettingsPage() {
 
           <div className="cc-card p-5 space-y-4">
             <div>
-              <h2 className="text-sm font-semibold">Conflict Detection & AI Budget</h2>
-              <p className="text-xs text-[var(--text-muted)]">
-                Sensitivity trades recall (catch every possible conflict) against precision (only flag what is surely a conflict).
-              </p>
+              <h2 className="text-sm font-semibold">Conflicts & AI budget</h2>
             </div>
             <div className="grid md:grid-cols-3 gap-4 text-sm">
               <div>
@@ -110,9 +107,9 @@ export default function SettingsPage() {
                   value={projectSettings.conflict_sensitivity || "balanced"}
                   onChange={(e) => saveProjectSetting({ conflict_sensitivity: e.target.value })}
                 >
-                  <option value="strict">Strict: recall first (any shared file is flagged)</option>
-                  <option value="balanced">Balanced (default)</option>
-                  <option value="quiet">Quiet: precision first (only shared symbols, APIs or tables)</option>
+                  <option value="strict">Strict</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="quiet">Quiet</option>
                 </select>
               </div>
               <div>
@@ -127,9 +124,6 @@ export default function SettingsPage() {
                   defaultValue={projectSettings.ai_budget_per_intent_ntd ?? 100}
                   onBlur={(e) => saveProjectSetting({ ai_budget_per_intent_ntd: Number(e.target.value) })}
                 />
-                <p className="text-[11px] text-[var(--text-muted)] mt-1">
-                  When reached, agents stop calling the model for this intent and ask for human judgement.
-                </p>
               </div>
               <div>
                 <label htmlFor="fx" className="block text-xs font-medium mb-1">USD to NTD rate</label>
@@ -143,17 +137,13 @@ export default function SettingsPage() {
                   defaultValue={projectSettings.usd_to_ntd_rate ?? 32}
                   onBlur={(e) => saveProjectSetting({ usd_to_ntd_rate: Number(e.target.value) })}
                 />
-                <p className="text-[11px] text-[var(--text-muted)] mt-1">AI usage is priced in USD; this converts it for the budget.</p>
               </div>
             </div>
           </div>
 
           <div className="cc-card p-5 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold">Project Rule</h2>
-              <p className="text-xs text-[var(--text-muted)]">
-                The standing rules every agent receives now live on the project Overview, where the whole team can read them.
-              </p>
+              <h2 className="text-sm font-semibold">Project rule</h2>
             </div>
             <Link
               href="/#project-rule"
@@ -165,7 +155,7 @@ export default function SettingsPage() {
           </div>
 
           <div className="cc-card p-5 space-y-4">
-            <h2 className="text-sm font-semibold">Execution & Merge Gate</h2>
+            <h2 className="text-sm font-semibold">Execution</h2>
             <div className="grid md:grid-cols-2 gap-4 text-sm">
               <div>
                 <label htmlFor="exec-mode" className="block text-xs font-medium mb-1">Execution mode</label>
@@ -175,8 +165,8 @@ export default function SettingsPage() {
                   value={projectSettings.execution_mode || "strict_sequential"}
                   onChange={(e) => saveProjectSetting({ execution_mode: e.target.value })}
                 >
-                  <option value="strict_sequential">Strict sequential (one task at a time)</option>
-                  <option value="controlled_parallel">Controlled parallel (up to 3 worktrees)</option>
+                  <option value="strict_sequential">One at a time</option>
+                  <option value="controlled_parallel">Parallel (up to 3)</option>
                 </select>
               </div>
               <div>
@@ -199,7 +189,7 @@ export default function SettingsPage() {
                   onChange={(e) => saveProjectSetting({ require_ai_review_gate: e.target.checked })}
                 />
                 <label htmlFor="ai-review-gate" className="text-xs font-medium">
-                  Block merges when the AI code review reports errors (otherwise the review is advisory only)
+                  Block merge on AI review errors
                 </label>
               </div>
             </div>

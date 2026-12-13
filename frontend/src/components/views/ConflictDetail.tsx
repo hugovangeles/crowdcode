@@ -54,15 +54,15 @@ export function ConflictDetail({ c }: { c: Rec }) {
       });
       setPicked(null);
       if (res.decision) {
-        setFeedback(`Decided: ${res.decision.decision_code}. Work on this can continue.`);
+        setFeedback(`Decided: ${res.decision.decision_code}.`);
       } else if (action === "reject") {
-        setFeedback("Recorded. The team needs other options.");
+        setFeedback("Recorded.");
       } else {
         const e = res.evaluation || {};
         setFeedback(
           e.split
-            ? `Vote recorded. Votes are split (${Object.entries(e.votes_by_option || {}).map(([k, n]) => `${k}: ${n}`).join(", ")}); nothing is decided until everyone picks the same option.`
-            : `Vote recorded. ${e.approval_count ?? "?"}/${e.min_approvals ?? "?"} votes` +
+            ? `Votes split (${Object.entries(e.votes_by_option || {}).map(([k, n]) => `${k}: ${n}`).join(", ")}).`
+            : `${e.approval_count ?? "?"}/${e.min_approvals ?? "?"} votes` +
                 (e.missing_stakeholders?.length ? `, waiting on ${e.missing_stakeholders.length} more.` : "."),
         );
       }
@@ -76,8 +76,8 @@ export function ConflictDetail({ c }: { c: Rec }) {
   }
 
   const question = isDirection
-    ? `${c.topic}: this keeps going back and forth. Which way should it go?`
-    : `How should the team resolve "${c.topic}"?`;
+    ? `${c.topic}: which way?`
+    : c.topic;
 
   return (
     <div className="cc-card p-5 space-y-5">
@@ -89,7 +89,7 @@ export function ConflictDetail({ c }: { c: Rec }) {
         {isDirection && (
           <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-400">
             <ArrowLeftRight className="w-3 h-3" />
-            Changed back and forth {Math.max(history.length - 1, 0)} times
+            Flipped {Math.max(history.length - 1, 0)}×
           </span>
         )}
       </div>
@@ -144,7 +144,7 @@ export function ConflictDetail({ c }: { c: Rec }) {
               <p className="text-xs text-[var(--text-muted)] flex gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
                 <span>
-                  <strong>Why option {prop.recommended_option_key}:</strong> {prop.reasoning}
+                  {prop.reasoning}
                 </span>
               </p>
             )}
@@ -162,22 +162,22 @@ export function ConflictDetail({ c }: { c: Rec }) {
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:hover:bg-blue-600 text-white text-xs font-semibold"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  {busy ? "Submitting…" : !choice ? "Pick an option" : myKey && choice !== myKey ? `Change my vote to ${choice}` : myKey ? "Vote submitted" : `Submit vote for ${choice}`}
+                  {busy ? "Submitting…" : !choice ? "Pick an option" : myKey && choice !== myKey ? `Change to ${choice}` : myKey ? "Voted" : `Vote ${choice}`}
                 </button>
               </div>
             )}
             {open && split && (
               <p className="text-[11px] p-2 rounded border border-amber-500/40 bg-amber-500/10">
-                Votes are split, so nothing is decided yet. Anyone can change their vote until everyone picks the same option.
+                Votes split. Change yours anytime.
               </p>
             )}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
               <span>
                 {open
                   ? waitingOn.length
-                    ? `Waiting on ${waitingOn.map((p) => p.full_name || p.username).join(", ")}. Work on this is paused until the team decides.`
-                    : "Everyone involved has voted."
-                  : `Proposal ${prop.status.toLowerCase()}. Votes can no longer change.`}
+                    ? `Waiting on ${waitingOn.map((p) => p.full_name || p.username).join(", ")}`
+                    : "Everyone voted."
+                  : ""}
               </span>
               {open && (
                 <button type="button" onClick={() => vote("reject")} disabled={busy !== null} className="underline hover:text-rose-500">
@@ -192,8 +192,8 @@ export function ConflictDetail({ c }: { c: Rec }) {
         ) : (
           <p className="text-xs p-2 rounded border border-amber-500/40 bg-amber-500/10">
             {c.status === "Needs Clarification"
-              ? "Low-confidence finding: nothing is blocked. Clarify the requests below; if it turns out to be a real conflict, the team decides here."
-              : "No options yet. Re-run the analysis to get options."}
+              ? "Low confidence; nothing blocked. Clarify below."
+              : "No options yet."}
           </p>
         )}
       </div>
@@ -207,7 +207,7 @@ export function ConflictDetail({ c }: { c: Rec }) {
         <div className="mt-3 space-y-4">
           {history.length > 0 && (
             <div>
-              <h3 className="text-xs font-semibold mb-2">How it went back and forth</h3>
+              <h3 className="text-xs font-semibold mb-2">History</h3>
               <ol className="relative border-l border-[var(--border-subtle)] ml-2 space-y-3">
                 {history.map((h, i) => (
                   <li key={i} className="ml-4">
@@ -226,7 +226,7 @@ export function ConflictDetail({ c }: { c: Rec }) {
           )}
 
           <div>
-            <h3 className="text-xs font-semibold mb-2">Requests involved ({c.sides.length})</h3>
+            <h3 className="text-xs font-semibold mb-2">Requests ({c.sides.length})</h3>
             <div className="grid sm:grid-cols-2 gap-3">
               {c.sides.map((s: Rec) => (
                 <div key={s.intent_id} className="p-3 rounded-lg cc-muted border border-[var(--border-subtle)]">
@@ -258,17 +258,17 @@ export function ConflictDetail({ c }: { c: Rec }) {
                 </span>
               </div>
               {c.analysis.actual_disagreement && (
-                <p><strong>Actual disagreement:</strong> {c.analysis.actual_disagreement}</p>
+                <p><strong>Disagreement:</strong> {c.analysis.actual_disagreement}</p>
               )}
               {c.analysis.factual_vs_preference && (
                 <p><strong>Fact or preference:</strong> {c.analysis.factual_vs_preference}</p>
               )}
               {c.analysis.recommended_resolution && (
-                <p><strong>Suggested resolution:</strong> {c.analysis.recommended_resolution}</p>
+                <p><strong>Suggestion:</strong> {c.analysis.recommended_resolution}</p>
               )}
               {(c.analysis.missing_information || []).length > 0 && (
                 <div>
-                  <strong>Missing information:</strong>
+                  <strong>Missing:</strong>
                   <ul className="list-disc ml-5">
                     {c.analysis.missing_information.map((m: string, i: number) => (
                       <li key={i}>{m}</li>
@@ -278,7 +278,7 @@ export function ConflictDetail({ c }: { c: Rec }) {
               )}
               {c.analysis.fallback_reason && (
                 <p className="text-amber-600 dark:text-amber-400">
-                  External AI provider failed, offline analysis used instead: {c.analysis.fallback_reason}
+                  Offline fallback: {c.analysis.fallback_reason}
                 </p>
               )}
             </div>
@@ -286,7 +286,7 @@ export function ConflictDetail({ c }: { c: Rec }) {
 
           {prop && prop.options.some((o: Rec) => (o.pros || []).length || (o.cons || []).length) && (
             <div className="space-y-2">
-              <h3 className="text-xs font-semibold">Trade-offs per option</h3>
+              <h3 className="text-xs font-semibold">Trade-offs</h3>
               {prop.options.map((o: Rec) => (
                 <div key={o.id} className="text-[11px]">
                   <strong>{o.option_key}. {o.title}</strong>

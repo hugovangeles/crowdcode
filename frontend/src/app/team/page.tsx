@@ -263,10 +263,6 @@ function InviteLinks({ projectId }: { projectId: string }) {
         <h2 className="text-sm font-semibold flex items-center gap-2">
           <Link2 className="w-4 h-4 text-blue-500" /> Invite link
         </h2>
-        <p className="text-xs text-[var(--text-muted)] mt-1">
-          Create a link and send it to your teammate however you like. When they open it and sign in or create an
-          account, they join this project with the roles you pick here.
-        </p>
       </div>
 
       <form onSubmit={createLink} className="space-y-3">
@@ -469,7 +465,7 @@ export default function TeamPage() {
 
   return (
     <AuthGate>
-      <AppShell description="Who can work on this project and what each person may do. A person can hold several roles.">
+      <AppShell>
         <div className="space-y-6">
 
           {activeProjectId && canManage && (

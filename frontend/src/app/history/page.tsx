@@ -10,7 +10,6 @@ export default function HistoryPage() {
   return (
     <TabbedPage
       title="History"
-      subtitle="What was decided, what the project looks like now, how the team is doing, and who did what."
       tabs={[
         { key: "decisions", label: "Decisions", render: () => <DecisionsView /> },
         { key: "state", label: "Project state", render: () => <ProjectStateView /> },

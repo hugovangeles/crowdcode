@@ -43,11 +43,8 @@ export function ThrashHotspots({ days = 30 }: { days?: number }) {
         </h2>
         <span className="text-[11px] text-[var(--text-muted)]">last {days} days</span>
       </div>
-      <p className="text-xs text-[var(--text-muted)]">
-        Merged changes that someone else undid. The first undo only notifies; the second sends it to the team.
-      </p>
       {rows.length === 0 ? (
-        <p className="text-xs text-[var(--text-muted)]">{q.isLoading ? "Loading…" : "Nothing is going back and forth."}</p>
+        <p className="text-xs text-[var(--text-muted)]">{q.isLoading ? "Loading…" : "None."}</p>
       ) : (
         <div className="space-y-2">
           {rows.map((r) => (

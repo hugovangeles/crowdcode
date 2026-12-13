@@ -37,11 +37,8 @@ export default function AnalyticsView() {
           <div>
             <h2 className="text-base font-semibold flex items-center gap-2">
               <BarChart3 className="w-5 h-5 text-blue-500" />
-              Engineering & Collaboration Analytics
+              Analytics
             </h2>
-            <p className="text-sm text-[var(--text-muted)]">
-              Explicitly separates measured actual telemetry from calculated ratios and AI-generated estimates.
-            </p>
           </div>
 
           <ThrashHotspots />
@@ -49,7 +46,7 @@ export default function AnalyticsView() {
           {sl && (
             <div className="cc-card p-5 space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">Shift-left: where conflicts are caught</h2>
+                <h2 className="text-sm font-semibold">Where conflicts are caught</h2>
                 <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold">
                   ACTUAL TELEMETRY
                 </span>
@@ -75,7 +72,7 @@ export default function AnalyticsView() {
                     <strong>{sl.shift_left_ratio === null ? "no conflicts yet" : `${Math.round(sl.shift_left_ratio * 100)}%`}</strong>
                   </div>
                   <div>Merge-time git conflicts: <strong>{sl.merge_conflicts}</strong></div>
-                  <div>Resource conflicts (from footprints): <strong>{sl.resource_conflicts}</strong></div>
+                  <div>File overlaps: <strong>{sl.resource_conflicts}</strong></div>
                   <div className="pt-1.5 border-t border-[var(--border-subtle)]">
                     AI cost per intent: median <strong>{sl.ai_cost_per_intent_ntd.median} NTD</strong>, max{" "}
                     <strong>{sl.ai_cost_per_intent_ntd.max} NTD</strong> (budget {sl.ai_cost_per_intent_ntd.budget} NTD,{" "}
@@ -113,7 +110,7 @@ export default function AnalyticsView() {
 
               <div className="cc-card p-5 space-y-2">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-semibold">Engineering & Validation Metrics</h2>
+                  <h2 className="text-sm font-semibold">Validation</h2>
                   <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-semibold">
                     ACTUAL TELEMETRY
                   </span>

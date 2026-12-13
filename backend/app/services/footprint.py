@@ -518,10 +518,7 @@ def _record_resource_conflict(
         shared = set(overlap["files"])
         return [{"intent_id": str(fp.intent_id), "role": label, "path": f["path"], "line": f["line"]} for f in fp.files if f["path"] in shared][:10]
 
-    summary = (
-        "These intents do not contradict each other in words, but their footprints overlap in the repository, "
-        "so implementing them independently is likely to collide at merge time."
-    )
+    summary = "Same files touched; likely merge collision."
     db.add(
         ConflictAnalysis(
             conflict_id=conflict.id,
