@@ -275,3 +275,131 @@ def test_later_turn_that_reverses_a_teammates_merged_change_opens_a_conflict(cli
         assert db.query(Conflict).filter(Conflict.project_id == uuid.UUID(pid)).count() == 1
     finally:
         db.close()
+
+
+# ---------------------------------------------------------------------------
+# Rebase first: mechanical conflicts without the agent, resolve before redo
+# ---------------------------------------------------------------------------
+
+
+def test_mechanical_merge_resolves_only_mechanical_hunks():
+    from app.services.session_rebase import mechanical_merge, resolve_hunk
+
+    base = "import a\n\nroutes = [\n    'home',\n]\n"
+    ours = "import a\nimport b\n\nroutes = [\n    'home',\n    'billing',\n]\n"
+    theirs = "import a\nimport c\n\nroutes = [\n    'home',\n    'profile',\n]\n"
+    text, auto, left = mechanical_merge(ours, base, theirs)
+    assert (auto, left) == (2, 0) and "<<<<<<<" not in text
+    assert text == "import a\nimport b\nimport c\n\nroutes = [\n    'home',\n    'billing',\n    'profile',\n]\n"
+
+    # Same edit on both sides, formatted differently: mechanical.
+    assert resolve_hunk(["x = 1\n"], ["x = 0\n"], ["x  = 1\n"]) is None  # different tokens: not the same change
+    assert resolve_hunk(["x = 1\n"], ["x = 0\n"], ["  x = 1\n"]) == ["x = 1\n"]
+    # Both sides change the same base line differently: needs judgement, keeps markers.
+    text, auto, left = mechanical_merge("title v2\n", "title\n", "title - by Ben\n")
+    assert (auto, left) == (0, 1)
+    assert text == "<<<<<<< current\ntitle v2\n=======\ntitle - by Ben\n>>>>>>> this session\n"
+
+
+def test_sync_resolves_mechanical_conflicts_without_the_agent(client, monkeypatch):  # noqa: F811
+    ben, _jimmy, pid = _setup(client, "Rebase Mechanical", manual=True)
+    sid = client.post(f"/api/v1/projects/{pid}/sessions", headers=_auth(ben), json={}).json()["id"]
+    rp, wt = _repo_path(pid), _wt(sid)
+    readme = (rp / "README.md").read_text()
+    _model(monkeypatch, [[{"type": "tool_use", "id": "tu_a", "name": "write_file",
+                           "input": {"path": "README.md", "content": readme + "- Billing page\n"}}],
+                         [{"type": "text", "text": "Added."}]])
+    _say(client, ben, sid, "List the billing page in the README features.")
+
+    # A teammate appends another line at the same place: a plain merge conflicts, but it is mechanical.
+    (rp / "README.md").write_text(readme + "- Profile page\n")
+    subprocess.run(["git", "commit", "-am", "List profile page"], cwd=rp, check=True, capture_output=True)
+    calls = []
+    monkeypatch.setattr(svc, "start_auto_turn", lambda *a: calls.append(a))
+    r = client.post(f"/api/v1/sessions/{sid}/sync", headers=_auth(ben))
+    assert r.status_code == 200, r.text
+    res = r.json()["result"]
+    assert res["status"] == "rebased" and res["auto_resolved"] == 1, res
+    text = (wt / "README.md").read_text()
+    assert "<<<<<<<" not in text and text.endswith("- Profile page\n- Billing page\n")
+    assert r.json()["session"]["redo"] is None and not calls  # no model call at all
+
+
+def test_failed_resolve_falls_back_to_a_full_redo_on_main(client, monkeypatch):  # noqa: F811
+    ben, _jimmy, pid = _setup(client, "Rebase Fallback", manual=True)
+    sid = client.post(f"/api/v1/projects/{pid}/sessions", headers=_auth(ben), json={}).json()["id"]
+    rp, wt = _repo_path(pid), _wt(sid)
+    title_line = (rp / "README.md").read_text().splitlines()[0]
+    _model(monkeypatch, [_edit("README.md", title_line, title_line + " - by Ben"), [{"type": "text", "text": "Renamed."}]])
+    _say(client, ben, sid, "Add the author name to the README title so readers know who maintains it.")
+    (rp / "README.md").write_text((rp / "README.md").read_text().replace(title_line, title_line + " (v2)", 1))
+    subprocess.run(["git", "commit", "-am", "Rename project to v2"], cwd=rp, check=True, capture_output=True)
+
+    res = client.post(f"/api/v1/sessions/{sid}/sync", headers=_auth(ben)).json()["result"]
+    assert res["status"] == "needs_agent" and res["mode"] == "resolve" and "Resolve ONLY those marked hunks" in res["prompt"]
+
+    # The agent's resolve turn leaves the markers in: fall back to a full redo on a clean main.
+    _model(monkeypatch, [[{"type": "text", "text": "I could not work it out."}]])
+    ev = _say(client, ben, sid, res["prompt"])
+    assert any(e["type"] == "status" and "redone from scratch" in e.get("text", "") for e in ev), ev
+    view = client.get(f"/api/v1/sessions/{sid}", headers=_auth(ben)).json()
+    assert view["redo"]["mode"] == "redo" and "from scratch" in view["redo"]["prompt"] and "+" + title_line + " - by Ben" in view["redo"]["prompt"]
+    assert (wt / "README.md").read_text() == (rp / "README.md").read_text()  # clean, on the latest main
+    assert view["files"] == []
+
+    # The redo turn implements it again on top; the request is closed.
+    _model(monkeypatch, [_edit("README.md", title_line + " (v2)", title_line + " (v2) - by Ben"), [{"type": "text", "text": "Redone."}]])
+    _say(client, ben, sid, view["redo"]["prompt"])
+    view = client.get(f"/api/v1/sessions/{sid}", headers=_auth(ben)).json()
+    assert view["redo"] is None and "(v2) - by Ben" in (wt / "README.md").read_text()
+
+
+def test_auto_merge_starts_the_resolve_turn_by_itself(client, monkeypatch):  # noqa: F811
+    ben, _jimmy, pid = _setup(client, "Rebase Auto")
+    sid = client.post(f"/api/v1/projects/{pid}/sessions", headers=_auth(ben), json={}).json()["id"]
+    rp = _repo_path(pid)
+    title_line = (rp / "README.md").read_text().splitlines()[0]
+    _model(monkeypatch, [_edit("README.md", title_line, title_line + " - by Ben"), [{"type": "text", "text": "Done."}]])
+    monkeypatch.setattr(svc, "auto_ship", lambda db, s: None)  # keep the change in the session for this test
+    _say(client, ben, sid, "Add the author name to the README title so readers know who maintains it.")
+    (rp / "README.md").write_text((rp / "README.md").read_text().replace(title_line, title_line + " (v2)", 1))
+    subprocess.run(["git", "commit", "-am", "Rename project to v2"], cwd=rp, check=True, capture_output=True)
+
+    calls = []
+    monkeypatch.setattr(svc, "start_auto_turn", lambda sid_, uid, text: calls.append(text))
+    res = client.post(f"/api/v1/sessions/{sid}/sync", headers=_auth(ben)).json()["result"]
+    assert res["status"] == "needs_agent" and res["auto_started"] is True
+    assert calls == [res["prompt"]]
+
+
+def test_hot_shared_files_are_not_counted_as_conflicts(client):  # noqa: F811
+    from types import SimpleNamespace
+
+    from app.services.footprint import compare, hot_files, is_candidate, sensitivity_profile, split_suggestion
+
+    ben, _jimmy, pid = _setup(client, "Hot Files", manual=True)
+    rp = _repo_path(pid)
+    (rp / "app").mkdir(exist_ok=True)
+    for i, feature in enumerate(["billing", "profile", "search", "export", "audit"]):
+        (rp / "app" / f"{feature}.py").write_text(f"def {feature}():\n    return {i}\n")
+        with (rp / "app" / "routes.py").open("a") as fh:
+            fh.write(f"include('{feature}')\n")
+        subprocess.run(["git", "add", "-A"], cwd=rp, check=True, capture_output=True)
+        subprocess.run(["git", "commit", "-m", f"Add {feature}"], cwd=rp, check=True, capture_output=True)
+
+    db = SessionLocal()
+    try:
+        hot = hot_files(db, uuid.UUID(pid))
+    finally:
+        db.close()
+    routes = next(h for h in hot if h["path"] == "app/routes.py")
+    assert routes["merged"] == 5 and routes["kind"] == "registry" and "register itself" in routes["suggestion"]
+    assert not any(h["path"] == "app/billing.py" for h in hot)
+    view = client.get(f"/api/v1/projects/{pid}/hot-files", headers=_auth(ben)).json()
+    assert any(h["path"] == "app/routes.py" for h in view["files"])
+
+    fp = lambda *paths: SimpleNamespace(files=[{"path": p} for p in paths], symbols=[], apis=[], tables=[])  # noqa: E731
+    overlap = compare(fp("app/routes.py", "app/billing.py"), fp("app/routes.py", "app/profile.py"), {"app/routes.py"})
+    assert overlap["files"] == [] and overlap["hot_files"] == ["app/routes.py"]
+    assert is_candidate(overlap, sensitivity_profile("strict")) == (False, "")
+    assert split_suggestion("backend/app/core/config.py")[0] == "config"

@@ -26,7 +26,7 @@ from app.models.execution import AgentLog, ExecutionTask
 from app.models.identity import ProjectSettings, User
 from app.models.intent import Intent
 from app.services.audit import record_audit
-from app.services.footprint import build_footprint, footprint_out, latest_footprint
+from app.services.footprint import build_footprint, footprint_out, hot_files, latest_footprint
 
 router = APIRouter(tags=["agent-platform"])
 
@@ -172,6 +172,13 @@ def rebuild_footprint(intent_id: uuid.UUID, current_user: User = Depends(get_cur
     fp = build_footprint(db, intent)
     db.commit()
     return {"intent_id": str(intent.id), "footprint": footprint_out(fp)}
+
+
+@router.get("/projects/{project_id}/hot-files")
+def get_hot_files(project_id: uuid.UUID, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Shared files many changes touch (router, config, registries): not counted as conflicts, with a split suggestion."""
+    get_project_with_roles(db, project_id, current_user)
+    return {"files": hot_files(db, project_id)}
 
 
 def shift_left_metrics(db: Session, project_id: uuid.UUID) -> dict[str, Any]:

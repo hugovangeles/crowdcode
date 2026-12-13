@@ -1050,7 +1050,10 @@ export default function SessionsView() {
           {data?.redo && canChat && !running && (
             <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs space-y-1.5">
               <div className="font-semibold flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-500" /> Main changed the same lines as this session: {data.redo.files.join(", ")}
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                {data.redo.mode === "redo"
+                  ? "Resolving the conflicts did not work: the change is redone on the latest main"
+                  : `Main changed the same lines as this session: ${data.redo.files.join(", ")}`}
               </div>
               {(data.redo.upstream || []).map((u: any) => (
                 <div key={u.sha} className="text-[var(--text-muted)]">
@@ -1059,14 +1062,24 @@ export default function SessionsView() {
                 </div>
               ))}
               <div className="text-[var(--text-muted)]">
-                Your session now sits on the latest main. The agent re-reads the new
-                version and redoes your change on top, keeping the other change. If the two goals really contradict, it opens a conflict
-                for the team instead.
+                {data.redo.mode === "redo" ? (
+                  <>The session is back on the latest main with a clean tree. The agent implements this session&apos;s goal again on top of it.</>
+                ) : (
+                  <>
+                    Your session was rebased onto the latest main.
+                    {data.redo.auto_resolved ? ` ${data.redo.auto_resolved} mechanical conflict(s) were resolved automatically.` : ""} The
+                    agent resolves only the hunks that are left; if that fails, it redoes the change on the new main.
+                  </>
+                )}{" "}
+                If the two goals really contradict, it opens a conflict for the team instead.
+                {data.redo.started && remoteBusy && <> The agent is working on it now.</>}
               </div>
               <div className="flex gap-2 pt-0.5">
-                <button type="button" onClick={() => send(data.redo.prompt)} className="px-2.5 py-1 rounded-md bg-amber-600 text-white font-semibold">
-                  Let the agent redo it
-                </button>
+                {!remoteBusy && (
+                  <button type="button" onClick={() => send(data.redo.prompt)} className="px-2.5 py-1 rounded-md bg-amber-600 text-white font-semibold">
+                    {data.redo.mode === "redo" ? "Let the agent redo it" : "Let the agent resolve it"}
+                  </button>
+                )}
                 <button type="button" onClick={() => act("undo")} className="px-2.5 py-1 rounded-md border border-[var(--border-subtle)]">
                   Undo the sync
                 </button>

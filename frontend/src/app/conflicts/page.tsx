@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, MessageSquare } from "lucide-react";
+import { ChevronRight, Flame, MessageSquare } from "lucide-react";
 import { AuthGate } from "@/components/AuthGate";
 import { AppShell } from "@/components/AppShell";
 import { StatusBadge } from "@/components/StatusBadge";
@@ -20,6 +20,11 @@ export default function ConflictsPage() {
   const rooms = useQuery({
     queryKey: ["discussions", activeProjectId],
     queryFn: () => apiFetch<Array<Record<string, any>>>(`/projects/${activeProjectId}/discussions`),
+    enabled: !!activeProjectId,
+  });
+  const hot = useQuery({
+    queryKey: ["hot-files", activeProjectId],
+    queryFn: () => apiFetch<{ files: Array<Record<string, any>> }>(`/projects/${activeProjectId}/hot-files`),
     enabled: !!activeProjectId,
   });
   const messageCount = (roomId: string | null) =>
@@ -78,6 +83,31 @@ export default function ConflictsPage() {
     <AuthGate>
       <AppShell description="When prompts contradict each other, CrowdCode opens a discussion room for that conflict with a summary and AI-suggested options. Open one to discuss and vote.">
         <div className="space-y-6">
+          {(hot.data?.files || []).length > 0 && (
+            <section className="cc-card p-4 space-y-2">
+              <div className="flex items-center gap-2">
+                <Flame className="w-4 h-4 text-orange-500" />
+                <h2 className="text-sm font-semibold">Hot shared files</h2>
+              </div>
+              <p className="text-xs text-[var(--text-muted)]">
+                Many independent changes touch these files (routers, config, registries). Two intents that only meet here are not
+                flagged as a conflict, and pure additions are merged automatically. Splitting them cuts merge conflicts further.
+              </p>
+              <ul className="space-y-1.5">
+                {(hot.data?.files || []).slice(0, 8).map((h) => (
+                  <li key={h.path} className="text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold">{h.path}</span>
+                      <span className="text-[var(--text-muted)]">
+                        {h.touches} changes ({h.merged} merged, {h.planned} planned, {h.live} in progress)
+                      </span>
+                    </div>
+                    <div className="text-[var(--text-muted)]">{h.suggestion}</div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
 
           {list.length === 0 ? (
             <div className="cc-card p-8 text-center text-sm text-[var(--text-muted)]">

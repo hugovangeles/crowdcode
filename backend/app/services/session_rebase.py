@@ -13,8 +13,10 @@ branch moves. The same two ideas become:
 * :func:`checkpoint` / :func:`undo_last_turn`: a checkpoint commit (kept under ``refs/crowdcode/checkpoints``) before
   every turn; "Undo last turn" restores files and the base and removes that turn from the conversation.
 * :func:`rebase_onto_main`: when syncing with the protected branch conflicts, the session moves onto the new
-  branch head, its change is re-applied with a 3-way merge and the agent gets a *redo* request: re-read the new
-  version and re-apply this session's intent on top of it, keeping the other change, using both intents as context.
+  branch head and its change is re-applied with a 3-way merge, cheapest step first: mechanical hunks (same change
+  on both sides, both sides only adding lines) are resolved without a model; the agent then gets a *resolve*
+  request for the hunks that are left; only if that fails is the session reset onto the branch for a full *redo*
+  of its intent (:func:`fall_back_to_full_redo`). Both intents are given as context.
   If the two intents really contradict each other the agent must not pick a winner: it calls
   ``report_intent_conflict`` (:func:`record_intent_contradiction`) and the team decides in a discussion room.
 
@@ -154,27 +156,57 @@ def upstream_changes(db: Session, session: AgentSession, old_base: str, new_head
     return out
 
 
-def redo_prompt(session: AgentSession, intent: Intent | None, branch: str, files: list[str], upstream: list[dict[str, Any]], where: str) -> str:
+def _upstream_lines(upstream: list[dict[str, Any]]) -> list[str]:
+    if not upstream:
+        return []
+    lines = ["What changed upstream in those files:"]
+    for u in upstream:
+        who = ", ".join(f"\"{i['title']}\" ({i['by']})" for i in u.get("intents", [])) or u["author"]
+        lines.append(f"- {u['sha']} {u['subject']} — intent: {who}" + (f"; decision {u['decision']}" if u.get("decision") else ""))
+    return lines
+
+
+def redo_prompt(session: AgentSession, intent: Intent | None, branch: str, files: list[str], upstream: list[dict[str, Any]], where: str,
+                auto_resolved: int = 0) -> str:
+    """Step 1 (cheap): resolve only the conflict hunks that are left after the mechanical pass."""
     lines = [
         f"[CrowdCode, automatic] {branch} moved on while you worked, and {where} it changes the same lines as this session in: "
         + ", ".join(files) + ".",
-        "The session is now based on the latest " + branch + ". Your earlier change was re-applied with a 3-way merge; "
-        "where both sides changed the same lines the files contain git conflict markers "
-        "(between <<<<<<< and ======= is the current version, between ======= and >>>>>>> is this session's change).",
+        "The session has been rebased onto the latest " + branch + " and your change re-applied with a 3-way merge."
+        + (f" {auto_resolved} mechanical conflict(s) (same change on both sides, or both sides only adding lines) were already "
+           "resolved automatically." if auto_resolved else ""),
+        "The conflicts that are left are marked in the files: between <<<<<<< and ======= is the current version, "
+        "between ======= and >>>>>>> is this session's change.",
         "",
-        "Do what opencode does when a file changed after it was read: read each file again and re-apply THIS session's "
-        "intent on top of the new version. Keep the other change unless it directly contradicts this session's intent. "
-        "Remove every conflict marker, then run run_checks and summarise what you kept from each side.",
+        "Resolve ONLY those marked hunks: for each one write the version that keeps the other change and re-applies this "
+        "session's intent on top of it. Do not re-implement the feature or touch other code. Remove every conflict marker, "
+        "then run run_checks and summarise what you kept from each side.",
         "If the two intents really contradict each other (both cannot be true at once, not just the same lines), do not "
         "pick a winner: call report_intent_conflict with a short explanation and stop.",
         "",
         f"This session's intent: \"{intent.title if intent else session.title}\".",
     ]
-    if upstream:
-        lines.append("What changed upstream in those files:")
-        for u in upstream:
-            who = ", ".join(f"\"{i['title']}\" ({i['by']})" for i in u.get("intents", [])) or u["author"]
-            lines.append(f"- {u['sha']} {u['subject']} — intent: {who}" + (f"; decision {u['decision']}" if u.get("decision") else ""))
+    return "\n".join(lines + _upstream_lines(upstream))
+
+
+def full_redo_prompt(session: AgentSession, intent: Intent | None, branch: str, patch: str, upstream: list[dict[str, Any]]) -> str:
+    """Step 2 (fallback): resolving the conflicts did not work, so implement the intent again on the new branch."""
+    shown = patch if len(patch) <= 12_000 else patch[:12_000] + "\n… (truncated)"
+    lines = [
+        f"[CrowdCode, automatic] Resolving the conflicts with {branch} did not work (conflict markers were left), so the "
+        f"session has been reset to the latest {branch} with none of its earlier edits.",
+        "Implement this session's intent again from scratch on the current code: read the files as they are now, keep "
+        "every change already on " + branch + ", and edit the existing files directly. Then run run_checks.",
+        "If the intent now contradicts what is on " + branch + ", call report_intent_conflict with a short explanation and stop.",
+        "",
+        f"This session's intent: \"{intent.title if intent else session.title}\".",
+        *_upstream_lines(upstream),
+        "",
+        "For reference only, the earlier change (made on the old base; do not apply it blindly):",
+        "```diff",
+        shown,
+        "```",
+    ]
     return "\n".join(lines)
 
 
@@ -184,10 +216,16 @@ def redo_prompt(session: AgentSession, intent: Intent | None, branch: str, files
 
 
 def rebase_onto_main(db: Session, session: AgentSession, branch: str, *, where: str = "a teammate's merged change") -> dict[str, Any]:
-    """Move the session onto ``branch`` and re-apply its change 3-way. Returns ``{"status": "rebased"|"needs_agent", ...}``.
+    """Move the session onto ``branch`` and re-apply its change 3-way.
+
+    Returns ``{"status": "rebased" | "needs_agent", ...}``. Three steps, cheapest first:
+
+    1. rebase + 3-way merge; mechanical hunks are resolved here with no model call (:func:`resolve_mechanical`);
+    2. what is left goes to the agent as a *resolve* request: fix only the marked hunks;
+    3. only if that fails, :func:`fall_back_to_full_redo` resets onto the branch and asks for a full redo.
 
     The caller has already tried a plain merge and found conflicts. A checkpoint is taken first, so the person can
-    always go back with "Undo".
+    always go back with "Undo". With auto-merge on, steps 2 and 3 start by themselves.
     """
     from app.services.agent_session import snapshot_patch
     from app.services.claims import add_event, refresh_claims, update_alerts
@@ -217,21 +255,218 @@ def rebase_onto_main(db: Session, session: AgentSession, branch: str, *, where: 
         # 3-way could not even start (e.g. a file was deleted upstream): go back, nothing is lost.
         restore_checkpoint(session, cp)
         raise GitOperationError(f"Could not re-apply this session's change on {branch}: {apply_err[:300]}")
+    auto_resolved, remaining = (resolve_mechanical(wt, conflicted, old_base, new_head, cp["commit"]) if conflicted else (0, []))
     refresh_claims(db, session)
     update_alerts(db, session, branch)
-    if not conflicted:
-        add_event(db, session, {"type": "info", "text": f"Moved onto {branch} at {new_head[:8]}; your change re-applied cleanly."})
-        return {"status": "rebased", "base_sha": new_head}
+    if not remaining:
+        extra = f" {auto_resolved} mechanical conflict(s) in {', '.join(conflicted)} were resolved automatically." if auto_resolved else ""
+        add_event(db, session, {"type": "info", "text": f"Moved onto {branch} at {new_head[:8]}; your change re-applied cleanly.{extra}"})
+        return {"status": "rebased", "base_sha": new_head, "auto_resolved": auto_resolved}
     intent = db.query(Intent).filter(Intent.id == session.intent_id).first() if session.intent_id else None
-    upstream = upstream_changes(db, session, old_base, new_head, conflicted)
-    prompt = redo_prompt(session, intent, branch, conflicted, upstream, where)
-    session.handoff = {**(session.handoff or {}), "redo": {"prompt": prompt, "files": conflicted, "checkpoint": cp, "upstream": upstream}}
+    upstream = upstream_changes(db, session, old_base, new_head, remaining)
+    prompt = redo_prompt(session, intent, branch, remaining, upstream, where, auto_resolved)
+    session.handoff = {**(session.handoff or {}), "redo": {
+        "mode": "resolve", "prompt": prompt, "files": remaining, "checkpoint": cp, "upstream": upstream,
+        "auto_resolved": auto_resolved, "old_base": old_base, "branch": branch,
+    }}
+    auto = schedule_auto_redo(db, session)
     add_event(db, session, {
         "type": "alert", "key": f"redo:{new_head[:12]}", "kind": "sync_conflict", "severity": "high", "stage": "drift",
-        "title": "Main changed the same lines: the agent can redo your change on top",
-        "detail": f"Your change and {branch} both edit: {', '.join(conflicted)}. Press \"Let the agent redo it\" (or Undo to go back).",
+        "title": "Main changed the same lines: the agent resolves the conflicts on top",
+        "detail": f"Rebased onto {branch}. Still conflicting: {', '.join(remaining)}"
+        + (f" ({auto_resolved} mechanical conflict(s) already resolved)" if auto_resolved else "") + ". "
+        + ("The agent is resolving them now (Undo goes back)." if auto else "Press \"Let the agent resolve it\" (or Undo to go back)."),
     })
-    return {"status": "needs_agent", "files": conflicted, "prompt": prompt, "upstream": upstream}
+    return {"status": "needs_agent", "mode": "resolve", "files": remaining, "prompt": prompt, "upstream": upstream,
+            "auto_resolved": auto_resolved, "auto_started": auto}
+
+
+def fall_back_to_full_redo(db: Session, session: AgentSession, reason: str) -> dict[str, Any]:
+    """Resolving the hunks did not work: reset onto the branch head and ask for the intent to be implemented again."""
+    from app.services.claims import add_event, git_raw, refresh_claims, update_alerts
+
+    redo = dict((session.handoff or {}).get("redo") or {})
+    cp = redo.get("checkpoint") or {}
+    wt = Path(session.worktree_path)
+    branch = redo.get("branch") or "main"
+    old_base = redo.get("old_base") or cp.get("base_sha") or cp.get("head", "")
+    try:
+        patch = git_raw(wt, ["diff", "--binary", old_base, cp["commit"]]) if cp.get("commit") and old_base else ""
+    except GitOperationError:
+        patch = ""
+    _run_git(wt, ["reset", "-q", "--hard", session.base_sha])
+    _run_git(wt, ["clean", "-fdq"])
+    intent = db.query(Intent).filter(Intent.id == session.intent_id).first() if session.intent_id else None
+    prompt = full_redo_prompt(session, intent, branch, patch, redo.get("upstream") or [])
+    changed = sorted(set(re.findall(r"^\+\+\+ b/(.+)$", patch, re.M)))
+    session.handoff = {**(session.handoff or {}), "redo": {
+        **{k: v for k, v in redo.items() if k not in {"started", "prompt"}},
+        "mode": "redo", "prompt": prompt, "files": changed or redo.get("files") or [], "reason": reason,
+    }}
+    refresh_claims(db, session)
+    update_alerts(db, session, branch)
+    auto = schedule_auto_redo(db, session)
+    add_event(db, session, {
+        "type": "alert", "key": f"full-redo:{session.base_sha[:12]}", "kind": "sync_conflict", "severity": "high", "stage": "drift",
+        "title": "Resolving the conflicts did not work: the agent redoes the change on the latest main",
+        "detail": f"{reason} The session is back on {branch} with a clean tree; "
+        + ("the agent is implementing the intent again now (Undo restores your earlier version)." if auto
+           else "press \"Let the agent redo it\" (Undo restores your earlier version)."),
+    })
+    return {"status": "needs_agent", "mode": "redo", "files": changed, "prompt": prompt, "auto_started": auto}
+
+
+def begin_redo_turn(session: AgentSession) -> None:
+    """A turn is starting while a resolve/redo request is open: that turn answers it (checked by :func:`after_redo_turn`)."""
+    redo = (session.handoff or {}).get("redo")
+    if redo and not redo.get("started"):
+        session.handoff = {**session.handoff, "redo": {**redo, "started": True}}
+
+
+def after_redo_turn(db: Session, session: AgentSession) -> dict[str, Any] | None:
+    """After the turn that answered a resolve/redo request: done, or fall back from *resolve* to a full *redo*."""
+    from app.services.claims import add_event
+
+    redo = (session.handoff or {}).get("redo")
+    if not redo or not redo.get("started"):
+        return None
+    intent = db.query(Intent).filter(Intent.id == session.intent_id).first() if session.intent_id else None
+    wt = Path(session.worktree_path)
+    left = [f for f in redo.get("files") or [] if (wt / f).is_file() and MARKER.search((wt / f).read_text(encoding="utf-8", errors="replace"))]
+    if intent is not None and intent.status == "Conflict Detected":
+        session.handoff = {k: v for k, v in session.handoff.items() if k != "redo"}
+        return {"status": "contradiction"}
+    if left and redo.get("mode", "resolve") == "resolve":
+        return fall_back_to_full_redo(db, session, f"Conflict markers were still left in {', '.join(left)} after the agent's turn.")
+    session.handoff = {k: v for k, v in session.handoff.items() if k != "redo"}
+    if left:
+        add_event(db, session, {"type": "alert", "key": f"redo-left:{session.base_sha[:12]}", "kind": "sync_conflict", "severity": "high",
+                                "stage": "drift", "title": "Conflict markers are still in the files",
+                                "detail": f"{', '.join(left)} still contain conflict markers. Ask the agent to fix them; nothing ships until they are gone."})
+        return {"status": "markers_left", "files": left}
+    add_event(db, session, {"type": "info", "text": "Conflicts with main resolved" + (" by redoing the change." if redo.get("mode") == "redo" else ".")})
+    return {"status": "resolved", "mode": redo.get("mode", "resolve")}
+
+
+def schedule_auto_redo(db: Session, session: AgentSession) -> bool:
+    """With auto-merge on (the project default) the agent takes the resolve/redo request by itself; otherwise the
+    person presses the button. Returns whether a turn was started."""
+    from app.services import agent_session as svc
+
+    redo = (session.handoff or {}).get("redo") or {}
+    if not redo.get("prompt") or not svc._auto_merge_on(db, session.project_id) or not svc.agent_can_run(db, session):
+        return False
+    svc.start_auto_turn(session.id, session.user_id, redo["prompt"])
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Mechanical conflicts: resolved without the agent (no tokens)
+# ---------------------------------------------------------------------------
+
+_OURS, _BASE, _SEP, _THEIRS = "<<<<<<< current\n", "||||||| base\n", "=======\n", ">>>>>>> this session\n"
+
+
+def _norm(lines: list[str]) -> list[str]:
+    return [ln.strip() for ln in lines if ln.strip()]
+
+
+def _contains_block(hay: list[str], needle: list[str]) -> bool:
+    n = len(needle)
+    return n == 0 or any(hay[i:i + n] == needle for i in range(len(hay) - n + 1))
+
+
+def resolve_hunk(ours: list[str], base: list[str], theirs: list[str]) -> list[str] | None:
+    """One diff3 hunk: return the merged lines when the conflict is mechanical, ``None`` when it needs judgement.
+
+    Mechanical means: both sides made the same change (maybe formatted differently), or both only *inserted* lines
+    at the same place (two imports, two routes registered, two entries appended to a list). Inserted blocks are
+    kept in order, the protected branch's first. Anything that edits or deletes the same base lines differently
+    is left for the agent.
+    """
+    if ours == theirs or _norm(ours) == _norm(theirs):
+        return ours
+    if _contains_block(ours, theirs) and theirs:
+        return ours
+    if _contains_block(theirs, ours) and ours:
+        return theirs
+    if not _norm(base):  # both sides only added lines here
+        return ours + theirs
+    n = len(base)
+    if ours[:n] == base and theirs[:n] == base:  # both appended after the same base lines
+        return base + ours[n:] + theirs[n:]
+    if ours[len(ours) - n:] == base and theirs[len(theirs) - n:] == base:  # both inserted before them
+        return ours[: len(ours) - n] + theirs[: len(theirs) - n] + base
+    return None
+
+
+def mechanical_merge(ours: str, base: str, theirs: str) -> tuple[str, int, int]:
+    """3-way merge of one file. Returns ``(text, auto_resolved, left)``; unresolved hunks keep two-way markers
+    (``<<<<<<< current`` / ``=======`` / ``>>>>>>> this session``) for the agent."""
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = []
+        for name, text in (("ours", ours), ("base", base), ("theirs", theirs)):
+            p = Path(tmp) / name
+            p.write_bytes(text.encode("utf-8", "surrogateescape"))
+            paths.append(str(p))
+        proc = subprocess.run(
+            ["git", "merge-file", "-p", "--diff3", "-L", "current", "-L", "base", "-L", "this session", *paths],
+            capture_output=True, check=False, timeout=60, env=_git_env(),
+        )
+    if proc.returncode < 0 or proc.returncode > 127:
+        raise GitOperationError(f"git merge-file failed: {proc.stderr.decode(errors='replace')[:300]}")
+    lines = proc.stdout.decode("utf-8", "surrogateescape").splitlines(keepends=True)
+    out: list[str] = []
+    auto = left = 0
+    i = 0
+    while i < len(lines):
+        if lines[i] != _OURS:
+            out.append(lines[i])
+            i += 1
+            continue
+        sections: dict[str, list[str]] = {"ours": [], "base": [], "theirs": []}
+        cur, j = "ours", i + 1
+        while j < len(lines) and lines[j] != _THEIRS:
+            if lines[j] == _BASE and cur == "ours":
+                cur = "base"
+            elif lines[j] == _SEP and cur in {"ours", "base"}:
+                cur = "theirs"
+            else:
+                sections[cur].append(lines[j])
+            j += 1
+        merged = resolve_hunk(sections["ours"], sections["base"], sections["theirs"])
+        if merged is None:
+            left += 1
+            out += [_OURS, *sections["ours"], _SEP, *sections["theirs"], _THEIRS]
+        else:
+            auto += 1
+            out += merged
+        i = j + 1
+    return "".join(out), auto, left
+
+
+def _blob(wt: Path, ref: str, path: str) -> str | None:
+    proc = subprocess.run(["git", "show", f"{ref}:{path}"], cwd=str(wt), capture_output=True, check=False, timeout=60, env=_git_env())
+    return proc.stdout.decode("utf-8", "surrogateescape") if proc.returncode == 0 else None
+
+
+def resolve_mechanical(wt: Path, files: list[str], old_base: str, new_head: str, mine: str) -> tuple[int, list[str]]:
+    """Redo the 3-way merge of ``files`` with diff3 and resolve the mechanical hunks. Returns (hunks resolved,
+    files that still have conflicts). ``mine`` is a commit holding this session's version of the files."""
+    auto = 0
+    still: list[str] = []
+    for f in files:
+        ours, theirs = _blob(wt, new_head, f), _blob(wt, mine, f)
+        base = _blob(wt, old_base, f) or ""
+        if ours is None or theirs is None:
+            still.append(f)
+            continue
+        text, n, left = mechanical_merge(ours, base, theirs)
+        (wt / f).write_bytes(text.encode("utf-8", "surrogateescape"))
+        auto += n
+        if left:
+            still.append(f)
+    return auto, still
 
 
 # ---------------------------------------------------------------------------

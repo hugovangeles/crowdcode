@@ -250,7 +250,102 @@ def ensure_footprint(db: Session, intent: Intent) -> IntentFootprint | None:
     return latest_footprint(db, intent) or build_footprint(db, intent)
 
 
-def compare(a: IntentFootprint, b: IntentFootprint) -> dict[str, Any]:
+# ---------------------------------------------------------------------------
+# Hot shared files: where many independent changes meet (router, config, registries)
+# ---------------------------------------------------------------------------
+
+HOT_HISTORY = 80  # recent commits on the protected branch
+HOT_MIN_TOUCHES = 4  # changes (merged commits, active footprints, live sessions) that touch the file
+HOT_MIN_SHARE = 0.15  # ...and at least this share of all of them
+_BULK_COMMIT = 40  # commits touching more files than this are bulk edits (formatting, renames): not a signal
+_LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "Cargo.lock", "go.sum", "Gemfile.lock",
+              "composer.lock", "Pipfile.lock"}
+
+
+def split_suggestion(path: str) -> tuple[str, str]:
+    """(kind, suggestion) for a hot file, from its name. Deterministic, no model call."""
+    name = path.rsplit("/", 1)[-1].lower()
+    stem = re.sub(r"\.\w+$", "", name)
+    if re.search(r"rout|urls|endpoint|api$", stem) or name in {"main.py", "app.py", "server.py", "server.ts", "app.ts", "app.tsx"}:
+        return "registry", ("Registration hub: every feature adds a line here. Let each feature register itself from its own module "
+                            "(e.g. include every routes/*.py in a loop, or a plugin list per feature) so this file stops changing.")
+    if re.search(r"config|setting|constant|env", stem):
+        return "config", ("Shared configuration: give each feature its own settings section or file and load them from here, "
+                          "so features stop editing the same block.")
+    if name in {"__init__.py", "index.ts", "index.tsx", "index.js", "mod.rs"}:
+        return "barrel", "Barrel file: import from the module directly instead of re-exporting everything here, or keep one export line per feature."
+    if re.search(r"model|schema|types|entities", stem):
+        return "models", "Many entities in one file: split it by domain (one module per entity or table)."
+    return "shared", "Many independent changes meet in this file: split it by feature so parallel work touches different files."
+
+
+def hot_files(db: Session, project_id: uuid.UUID, *, limit: int = 20) -> list[dict[str, Any]]:
+    """Files that many independent changes touch, from three footprints of change: recent merges on the protected
+    branch, the L2 footprints of active intents, and the files live agent sessions are changing (L3 claims).
+
+    Such a file is shared by design (a router, a config, a registry), so two changes touching it is expected and
+    is not by itself a conflict: :func:`compare` leaves it out of the file overlap, and each one comes with a
+    suggestion for splitting it.
+    """
+    from pathlib import Path
+
+    from app.git_vcs.service import _run_git
+    from app.models.agent_session import AgentSession, WorkClaim
+
+    changes: list[tuple[str, set[str]]] = []
+    repo = db.query(Repository).filter(Repository.project_id == project_id).first()
+    if repo and repo.local_path and (Path(repo.local_path) / ".git").exists():
+        try:
+            log = _run_git(Path(repo.local_path), ["log", "--first-parent", "-m", f"-n{HOT_HISTORY}", "--name-only",
+                                                   "--pretty=format:@@%H", repo.default_branch or "HEAD"])
+        except GitOperationError:
+            log = ""
+        for chunk in log.split("@@")[1:]:
+            _sha, *paths = [x for x in chunk.splitlines() if x.strip()]
+            if 0 < len(paths) <= _BULK_COMMIT:
+                changes.append(("merged", set(paths)))
+    intents = (
+        db.query(Intent)
+        .filter(Intent.project_id == project_id, Intent.deleted_at.is_(None), Intent.status.in_(ACTIVE_STATUSES))
+        .all()
+    )
+    for it in intents:
+        fp = latest_footprint(db, it)
+        if fp and fp.files:
+            changes.append(("planned", {f["path"] for f in fp.files}))
+    claims: dict[uuid.UUID, set[str]] = defaultdict(set)
+    for c in (
+        db.query(WorkClaim)
+        .join(AgentSession, AgentSession.id == WorkClaim.session_id)
+        .filter(WorkClaim.project_id == project_id, AgentSession.status.in_(["active", "handed_off"]))
+        .all()
+    ):
+        claims[c.session_id].add(c.path)
+    changes += [("live", paths) for paths in claims.values()]
+    if not changes:
+        return []
+
+    count: dict[str, dict[str, int]] = defaultdict(lambda: {"merged": 0, "planned": 0, "live": 0})
+    for kind, paths in changes:
+        for p in paths:
+            count[p][kind] += 1
+    total = len(changes)
+    out = []
+    for path, c in count.items():
+        n = sum(c.values())
+        if path.rsplit("/", 1)[-1] in _LOCKFILES or n < HOT_MIN_TOUCHES or n / total < HOT_MIN_SHARE:
+            continue
+        kind, suggestion = split_suggestion(path)
+        out.append({"path": path, "touches": n, "share": round(n / total, 2), "merged": c["merged"], "planned": c["planned"],
+                    "live": c["live"], "kind": kind, "suggestion": suggestion})
+    out.sort(key=lambda x: (-x["touches"], x["path"]))
+    return out[:limit]
+
+
+def compare(a: IntentFootprint, b: IntentFootprint, hot: set[str] | None = None) -> dict[str, Any]:
+    """Overlap of two footprints. Shared *hot* files (see :func:`hot_files`) are reported apart and do not count as
+    a file overlap: everyone touches the router. Symbols, API routes and tables in them still do."""
+    hot = hot or set()
     files_a = {f["path"] for f in a.files}
     files_b = {f["path"] for f in b.files}
     sym_a = {(s["name"], s["path"]) for s in a.symbols}
@@ -260,7 +355,8 @@ def compare(a: IntentFootprint, b: IntentFootprint) -> dict[str, Any]:
     tab_a = {t["name"].lower() for t in a.tables}
     tab_b = {t["name"].lower() for t in b.tables}
     return {
-        "files": sorted(files_a & files_b),
+        "files": sorted((files_a & files_b) - hot),
+        "hot_files": sorted(files_a & files_b & hot),
         "symbols": [{"name": n, "path": p} for n, p in sorted(sym_a & sym_b)],
         "apis": [{"method": m, "route": r} for m, r in sorted(api_a & api_b)],
         "tables": sorted(tab_a & tab_b),
@@ -306,6 +402,8 @@ def _overlap_lines(overlap: dict[str, Any]) -> list[str]:
         lines.append("Symbols: " + ", ".join(f"`{s['name']}` ({s['path']})" for s in overlap["symbols"][:8]))
     if overlap["files"]:
         lines.append("Files: " + ", ".join(f"`{f}`" for f in overlap["files"][:10]))
+    if overlap.get("hot_files"):
+        lines.append("Also both in shared hot files (not counted as a conflict): " + ", ".join(f"`{f}`" for f in overlap["hot_files"][:5]))
     return lines
 
 
@@ -323,6 +421,7 @@ def run_footprint_stage(
     if mine is None or not mine.files:
         return out
 
+    hot = {h["path"] for h in hot_files(db, intent.project_id, limit=200)}
     others = (
         db.query(Intent)
         .filter(
@@ -339,9 +438,11 @@ def run_footprint_stage(
         theirs = ensure_footprint(db, other)
         if theirs is None or not theirs.files:
             continue
-        overlap = compare(mine, theirs)
+        overlap = compare(mine, theirs, hot)
         ok, severity = is_candidate(overlap, profile)
         if not ok:
+            if overlap["hot_files"]:
+                out.setdefault("hot_overlaps", []).append({"with_intent_id": str(other.id), "hot_files": overlap["hot_files"]})
             continue
         out["candidates"] += 1
         if _open_conflict_between(db, intent.project_id, intent.id, other.id):

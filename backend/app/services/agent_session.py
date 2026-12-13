@@ -747,11 +747,10 @@ def _turn_stream(session_id: uuid.UUID, user_id: uuid.UUID, text: str, attachmen
 
         try:
             ensure_worktree(db, session)
-            from app.services.session_rebase import checkpoint
+            from app.services.session_rebase import begin_redo_turn, checkpoint
 
             user_msg.meta = {**(user_msg.meta or {}), "checkpoint": checkpoint(session, f"turn-{user_msg.seq}")}
-            if (session.handoff or {}).get("redo"):  # this turn is the redo: the request has been answered
-                session.handoff = {k: v for k, v in session.handoff.items() if k != "redo"}
+            begin_redo_turn(session)  # this turn answers an open resolve/redo request; checked after the turn
             db.commit()
         except GitOperationError as exc:
             yield _sse("error", {"message": f"Could not prepare the session worktree: {exc}"})
@@ -770,6 +769,7 @@ def _turn_stream(session_id: uuid.UUID, user_id: uuid.UUID, text: str, attachmen
                     yield _sse(ev, data)
                 db.commit()
                 if key not in _abort:
+                    yield from _after_redo(db, session)
                     yield from _ship_after_turn(db, session)
                 yield _sse("done", {"session": session_out(db, session)})
                 return
@@ -897,6 +897,7 @@ def _turn_stream(session_id: uuid.UUID, user_id: uuid.UUID, text: str, attachmen
             yield _sse("status", {"text": f"Stopped after {max_steps} steps; send a message to continue."})
         db.commit()
         if key not in _abort:
+            yield from _after_redo(db, session)
             yield from _ship_after_turn(db, session)
         yield _sse("done", {"session": session_out(db, session)})
     except Exception as exc:  # noqa: BLE001 - never leave the client hanging
@@ -908,6 +909,66 @@ def _turn_stream(session_id: uuid.UUID, user_id: uuid.UUID, text: str, attachmen
             _busy.discard(key)
             _abort.discard(key)
         db.close()
+
+
+def _after_redo(db: Session, session: AgentSession) -> Iterator[str]:
+    """The turn answered a resolve request: done, or fall back to a full redo on the latest main."""
+    from app.services.session_rebase import after_redo_turn
+
+    try:
+        out = after_redo_turn(db, session)
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 - must never break the turn
+        db.rollback()
+        logger.exception("Checking the resolve turn failed")
+        yield _sse("status", {"text": f"Could not check the conflict resolution: {str(exc)[:200]}"})
+        return
+    if out and out.get("mode") == "redo" and out.get("status") == "needs_agent":
+        yield _sse("status", {"text": "Conflict markers were left, so the session was reset to the latest main and the change is redone from scratch."})
+    elif out and out.get("status") == "resolved":
+        yield _sse("status", {"text": "Conflicts with main resolved."})
+
+
+def agent_can_run(db: Session, session: AgentSession) -> bool:
+    """Whether a model can take a turn in this session without a person (opencode, or a session-capable provider)."""
+    from app.services.opencode_session import opencode_binary
+
+    if opencode_binary() and get_settings().session_engine == "opencode":
+        return True
+    rt = resolve_session_agent(db, session.project_id, intent_id=session.intent_id, model_ref=session.model_ref)
+    return rt.provider is not None and supports_sessions(rt.provider)
+
+
+def start_auto_turn(session_id: uuid.UUID, user_id: uuid.UUID, text: str) -> None:
+    """Run one turn in the background (auto-merge: resolve/redo after main moved). Waits for the caller to commit the
+    request and for any running turn to finish; the turn then ships by itself like any other."""
+
+    def _run() -> None:
+        for _ in range(240):
+            db = SessionLocal()
+            try:
+                s = db.query(AgentSession).filter(AgentSession.id == session_id).first()
+                ready = s is not None and ((s.handoff or {}).get("redo") or {}).get("prompt") == text
+                gone = s is None or s.status != "active"
+                pid = str(s.project_id) if s is not None else ""
+            finally:
+                db.close()
+            if gone:
+                return
+            if ready:
+                try:
+                    stream = run_turn(session_id, user_id, text)
+                except SessionBusyError:
+                    time.sleep(0.5)
+                    continue
+                for _chunk in stream:
+                    pass
+                ws_manager.emit_sync(pid, "session.files", {"session_id": str(session_id), "paths": []})
+                return
+            time.sleep(0.5)
+        logger.warning("Automatic resolve turn did not start", extra={"extra": {"session_id": str(session_id)}})
+
+    threading.Thread(target=_run, daemon=True, name=f"auto-redo-{str(session_id)[:8]}").start()
 
 
 def _ship_after_turn(db: Session, session: AgentSession) -> Iterator[str]:
@@ -1011,6 +1072,8 @@ def auto_ship(db: Session, session: AgentSession) -> dict[str, Any] | None:
 
     if session.status != "active" or not session.intent_id or not _auto_merge_on(db, session.project_id):
         return None
+    if (session.handoff or {}).get("redo"):
+        return None  # conflicts with main are still being resolved
     intent = db.query(Intent).filter(Intent.id == session.intent_id).first()
     if intent is None or intent.status == "Conflict Detected":
         return None
@@ -1209,7 +1272,8 @@ def session_out(db: Session, s: AgentSession, *, messages: bool = False, files: 
         "last_provider": s.last_provider,
         "model_ref": s.model_ref,
         "auto_merge": _auto_merge_on(db, s.project_id),
-        "redo": {k: v for k, v in ((s.handoff or {}).get("redo") or {}).items() if k in {"prompt", "files", "upstream"}} or None,
+        "redo": {k: v for k, v in ((s.handoff or {}).get("redo") or {}).items()
+                 if k in {"prompt", "files", "upstream", "mode", "auto_resolved", "started", "reason"}} or None,
         "can_undo": bool((s.handoff or {}).get("redo")) or any(
             (m.meta or {}).get("checkpoint") for m in db.query(SessionMessage).filter(SessionMessage.session_id == s.id, SessionMessage.role == "user")
         ),
