@@ -35,6 +35,9 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ws_manager.bind_loop(asyncio.get_running_loop())
+    from app.services.conflict_outcome import run_backfill
+
+    run_backfill()  # sessions settled before outcomes were announced hear them once
     if settings.execution_worker_enabled:
         execution_worker.start()
         drift_watcher.start()

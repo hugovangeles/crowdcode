@@ -606,7 +606,27 @@ def build_history(db: Session, session: AgentSession, provider_kind: str) -> lis
                 out.append({"role": "user", "content": blocks})
     if pending and out and out[-1]["role"] == "user":
         out[-1]["content"].append({"type": "text", "text": "\n".join(pending)})
+    if out and out[-1]["role"] == "user":
+        from app.services.conflict_outcome import current_state_note
+
+        note = current_state_note(db, session)  # the current truth beats older notices in the transcript
+        if note:
+            out[-1]["content"].append({"type": "text", "text": note})
     return _close_dangling_tool_uses(out)
+
+
+def engine_preamble(db: Session, session: AgentSession, user_seq: int) -> str:
+    """For an engine that keeps its own conversation (opencode): the notices raised since the person's previous
+    message, then how things stand now. The built-in runtime gets the same through :func:`build_history`."""
+    from app.services.conflict_outcome import current_state_note
+
+    prev = (db.query(func.max(SessionMessage.seq)).filter(SessionMessage.session_id == session.id, SessionMessage.role == "user",
+                                                           SessionMessage.seq < user_seq).scalar() or 0)
+    rows = (db.query(SessionMessage).filter(SessionMessage.session_id == session.id, SessionMessage.role == "event",
+                                            SessionMessage.seq > prev, SessionMessage.seq < user_seq)
+            .order_by(SessionMessage.seq).all())
+    notices = [t for t in (_notice_text(r.blocks[0] if r.blocks else {}) for r in rows) if t]
+    return "\n".join([*notices[-12:], current_state_note(db, session)]).strip()
 
 
 def _close_dangling_tool_uses(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:

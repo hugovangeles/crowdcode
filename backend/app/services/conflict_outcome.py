@@ -165,3 +165,100 @@ def latest_decision_for_intent(db: Session, project_id: uuid.UUID, intent_id: uu
     rows = (db.query(Decision).filter(Decision.project_id == project_id, Decision.status == "Approved")
             .order_by(Decision.created_at.desc()).all())
     return next((d for d in rows if str(intent_id) in [str(x) for x in (d.related_intent_ids or [])]), None)
+
+
+# ---------------------------------------------------------------------------
+# The current truth, stated to the model on every turn
+# ---------------------------------------------------------------------------
+
+_OPEN_DONE = {"Resolved", "Dismissed", "Deferred"}
+
+
+def current_state_note(db: Session, session: AgentSession) -> str:
+    """One notice with how things stand *now* for this session's request. Sent with every turn, because the
+    conversation (and an engine's own memory of it) still holds older notices and rejected edits that said writes
+    were blocked by a conflict: those are history once the conflict is settled."""
+    if not session.intent_id:
+        return ""
+    intent = db.query(Intent).filter(Intent.id == session.intent_id).first()
+    if intent is None:
+        return ""
+    conflicts = (db.query(Conflict).join(ConflictIntent, ConflictIntent.conflict_id == Conflict.id)
+                 .filter(ConflictIntent.intent_id == intent.id).order_by(Conflict.detected_at.desc()).all())
+    open_ = [c for c in conflicts if c.status not in _OPEN_DONE]
+    decisions = (db.query(Decision).filter(Decision.project_id == session.project_id)
+                 .order_by(Decision.created_at.desc()).all())
+    mine = [d for d in decisions if str(intent.id) in [str(x) for x in (d.related_intent_ids or [])]]
+    in_force = [d for d in mine if d.status == "Approved"]
+    overruled = [d for d in mine if d.status == "Superseded"]
+    lines = ["[CrowdCode status — current; this replaces anything said earlier in the conversation]"]
+    blocked = intent.status == "Conflict Detected"
+    if open_:
+        lines.append("Open conflict on this request: " + "; ".join(f"{c.conflict_code} \"{c.topic or c.title}\" ({c.status})" for c in open_)
+                     + (". Code writes are paused until the team decides it in Conflicts." if blocked else "."))
+    elif blocked:
+        lines.append("This request goes against a team decision, so its changes are held (not merged) until someone reopens the conflict.")
+    else:
+        lines.append("Open conflicts on this request: none. Writing code is allowed (Claim Guard still reports overlaps with "
+                     "teammates' lines as they happen).")
+    if in_force:
+        lines.append("Team decision in force for this request (the newest wins; follow it and answer questions about it from here): "
+                     + " | ".join(f"{d.decision_code}: {short_behavior(d, 300)}" for d in in_force[:1])
+                     + ". Where this session's own request differs from it, the decision wins: do not carry out the parts "
+                       "that contradict it, and say so if asked.")
+    if overruled:
+        lines.append("Overruled, no longer apply: " + ", ".join(f"{d.decision_code} ({short_behavior(d, 80)})" for d in overruled[:3]) + ".")
+    settled = [c for c in conflicts if c.status in _OPEN_DONE]
+    if settled and not open_:
+        lines.append("Earlier notices, alerts or rejected edits in this conversation that said writes were blocked by "
+                     + ", ".join(c.conflict_code for c in settled[:3]) + " are history: that conflict is settled.")
+    lines.append(f"Request status: {intent.status}.")
+    return "\n".join(lines)
+
+
+def backfill_conflict_outcomes(db: Session) -> int:
+    """Sessions whose conflicts were settled before outcomes were announced never heard how they ended: post the
+    notice once (keyed like the live one, so it is never posted twice). No redo turns: that work already ran."""
+    from app.models.agent_session import SessionMessage
+
+    posted = 0
+    for c in db.query(Conflict).filter(Conflict.status.in_(["Resolved", "Dismissed"])).all():
+        key = f"outcome:{c.id}:v{c.version}"
+        decision = None
+        if c.status == "Resolved":
+            decision = next((d for d in db.query(Decision).filter(Decision.project_id == c.project_id, Decision.status == "Approved").all()
+                             if str(c.id) in [str(x) for x in (d.conflict_ids or [])]), None)
+            if decision is None:
+                continue  # overruled by a later decision: that one's notice tells the story
+        for intent, session in _sessions_for(db, c):
+            rows = db.query(SessionMessage).filter(SessionMessage.session_id == session.id, SessionMessage.role == "event").all()
+            if any((b or {}).get("key") == key for r in rows for b in (r.blocks or [])):
+                continue
+            if decision is not None:
+                title = f"{c.conflict_code} decided: {decision.decision_code}"
+                detail = f"The team decided {decision.decision_code}: {short_behavior(decision)} Follow it from now on; requests that go against it are held."
+            else:
+                title = f"{c.conflict_code} dismissed"
+                detail = "The team dismissed this conflict: nothing was decided against your request, so you can carry on."
+            add_event(db, session, {"type": "alert", "kind": "conflict_outcome", "severity": "medium", "stage": "L1", "key": key,
+                                    "title": title, "detail": detail, "conflict_id": str(c.id), "action": "conflict",
+                                    **({"decision_code": decision.decision_code} if decision else {})})
+            posted += 1
+    db.flush()
+    return posted
+
+
+def run_backfill() -> None:
+    from app.core.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        n = backfill_conflict_outcomes(db)
+        db.commit()
+        if n:
+            logger.info("Posted earlier conflict outcomes to sessions", extra={"extra": {"count": n}})
+    except Exception as exc:  # noqa: BLE001 - startup must not fail on this
+        db.rollback()
+        logger.warning("Conflict outcome backfill failed", extra={"extra": {"error": str(exc)[:300]}})
+    finally:
+        db.close()

@@ -292,3 +292,59 @@ def test_decision_reaches_sessions_and_unmerged_work_is_redone(client, monkeypat
     finally:
         db.close()
     assert sides is not None
+
+
+def test_settled_conflicts_reach_old_sessions_and_every_turn_states_the_truth(client, monkeypatch):  # noqa: F811
+    """Sessions settled before outcomes were announced hear them once (backfill), and every turn's context says there
+    is no open conflict any more, which decision is in force and which one was overruled."""
+    from app.models.consensus import Decision
+    from app.services import agent_session as svc
+    from app.services.conflict_outcome import backfill_conflict_outcomes, current_state_note
+
+    ben, jimmy, pid = _setup(client, "Backfill Demo")
+    calls: list[dict] = []
+    _fake_detector(monkeypatch, calls)
+    _model(monkeypatch, [[{"type": "text", "text": "ok"}]])
+    sid_b = client.post(f"/api/v1/projects/{pid}/sessions", headers=_auth(ben), json={}).json()["id"]
+    _say(client, ben, sid_b, "Make the README title bigger.")
+    sid_j = client.post(f"/api/v1/projects/{pid}/sessions", headers=_auth(jimmy), json={}).json()["id"]
+    _model(monkeypatch, [[{"type": "text", "text": "ok"}]])
+    _say(client, jimmy, sid_j, "Make the README title smaller.")
+    db = SessionLocal()
+    try:
+        c = db.query(Conflict).filter(Conflict.project_id == uuid.UUID(pid)).one()
+        ib, ij = _intent_of(sid_b).id, _intent_of(sid_j).id
+        # Settled the old way: resolved with two decisions, the older one never marked as overruled, no notices sent.
+        c.status = "Resolved"
+        old = Decision(project_id=c.project_id, decision_code="DEC-101", conflict_ids=[str(c.id)], related_intent_ids=[str(ib), str(ij)],
+                       final_agreed_behavior="Keep the title small.", rejected_alternatives=[], reasons="", risks_accepted=[],
+                       approvers=[], acceptance_criteria=[], project_state_version=1, status="Superseded", version=1)
+        new = Decision(project_id=c.project_id, decision_code="DEC-102", conflict_ids=[str(c.id)], related_intent_ids=[str(ib), str(ij)],
+                       final_agreed_behavior="Make the title big.", rejected_alternatives=[], reasons="", risks_accepted=[],
+                       approvers=[], acceptance_criteria=[], project_state_version=1, status="Approved", version=1)
+        db.add_all([old, new])
+        for i in db.query(Intent).filter(Intent.id.in_([ib, ij])):
+            i.status = "Completed"
+        db.commit()
+
+        assert backfill_conflict_outcomes(db) == 2
+        db.commit()
+        assert backfill_conflict_outcomes(db) == 0  # once only
+        for sid in (sid_b, sid_j):
+            out = _events(sid, "conflict_outcome")
+            assert len(out) == 1 and "DEC-102" in out[0]["title"], out
+            s = db.query(AgentSession).filter(AgentSession.id == uuid.UUID(sid)).one()
+            note = current_state_note(db, s)
+            assert "Open conflicts on this request: none" in note and "DEC-102" in note and "Make the title big" in note
+            assert "Overruled" in note and "DEC-101" in note and "are history" in note
+            # opencode keeps its own conversation: it gets the new notice and the current truth with the next message.
+            nxt = svc._next_seq(db, s.id)
+            pre = svc.engine_preamble(db, s, nxt)
+            assert "[CrowdCode notice]" in pre and "DEC-102" in pre and "Open conflicts on this request: none" in pre
+            # The built-in runtime gets the current truth at the end of the context, after any old notices.
+            svc.add_message(db, s, "user", [{"type": "text", "text": "So what was decided?"}])
+            last = svc.build_history(db, s, "offline")[-1]["content"][-1]["text"]
+            assert last.startswith("[CrowdCode status") and "DEC-102" in last
+            db.rollback()
+    finally:
+        db.close()

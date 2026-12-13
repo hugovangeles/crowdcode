@@ -340,7 +340,13 @@ def run_opencode_turn(db: Session, session: AgentSession, text: str, user_msg: S
         time.sleep(0.3)
         from app.services.attachments import opencode_parts
 
-        body: dict[str, Any] = {"parts": opencode_parts(text, attachments or []), "system": _system(db, session)}
+        from app.services.agent_session import engine_preamble
+
+        parts = opencode_parts(text, attachments or [])
+        pre = engine_preamble(db, session, user_msg.seq)  # opencode keeps its own history: tell it what changed and the current truth
+        if pre:
+            parts = [{"type": "text", "text": pre}, *parts]
+        body: dict[str, Any] = {"parts": parts, "system": _system(db, session)}
         if model:
             body["model"] = model
         r = c.post(f"/session/{oc_sid}/prompt_async", params={"directory": directory}, json=body)
