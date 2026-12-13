@@ -140,3 +140,14 @@ def test_ping_pong_notifies_once_then_goes_to_the_team(client, monkeypatch):  # 
     hs = client.get(f"/api/v1/projects/{pid}/conflict-hotspots", headers=_auth(ben)).json()["hotspots"]
     assert hs[0]["flips"] == 2 and hs[0]["state"] == "in_conflicts" and hs[0]["conflict_id"] == cid
     assert len(hs[0]["people"]) == 2
+
+    # Split votes decide nothing; changing a vote to match settles it.
+    pr = f"/api/v1/proposals/{prop['id']}"
+    r = client.post(f"{pr}/approve", headers=_auth(ben), json={"selected_option_key": "A"}).json()
+    r = client.post(f"{pr}/approve", headers=_auth(jimmy), json={"selected_option_key": "C"}).json()
+    assert r["proposal_status"] == "Awaiting Approval" and r["evaluation"]["split"] is True, r
+    assert r["evaluation"]["votes_by_option"] == {"A": 1, "C": 1} and not r.get("decision")
+    r = client.post(f"{pr}/approve", headers=_auth(ben), json={"selected_option_key": "C"}).json()
+    assert r["evaluation"]["split"] is False and r["evaluation"]["agreed_option"] == "C", r
+    if r["proposal_status"] == "Approved":
+        assert r["decision"]

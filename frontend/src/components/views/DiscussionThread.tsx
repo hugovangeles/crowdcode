@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, Calendar, MessageSquare, Send, Sparkles } from "lucide-react";
 import { apiFetch } from "@/lib/api";
@@ -17,6 +17,13 @@ export function DiscussionThread({ roomId }: { roomId: string }) {
     queryFn: () => apiFetch<Record<string, any>>(`/discussions/${roomId}`),
   });
   const room = roomQuery.data;
+  const listRef = useRef<HTMLDivElement>(null);
+  const count = room?.messages?.length ?? 0;
+  // Keep the newest message in view: on load, when someone posts, and right after you send.
+  useEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [count]);
 
   async function sendMessage(e: React.FormEvent) {
     e.preventDefault();
@@ -26,7 +33,8 @@ export function DiscussionThread({ roomId }: { roomId: string }) {
       body: JSON.stringify({ content: message, invoke_facilitator: invokeAi }),
     });
     setMessage("");
-    qc.invalidateQueries({ queryKey: ["discussions"] });
+    await qc.invalidateQueries({ queryKey: ["discussions"] });
+    requestAnimationFrame(() => listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" }));
   }
 
   async function triggerSummarize() {
@@ -83,7 +91,7 @@ export function DiscussionThread({ roomId }: { roomId: string }) {
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto py-4 space-y-3 max-h-[26rem]">
+      <div ref={listRef} className="flex-1 overflow-y-auto py-4 space-y-3 max-h-[26rem]">
         {room.messages.map((m: Record<string, any>) => {
           if (m.sender_type === "ai_facilitator") {
             // The room is for people: AI notes stay small and fold long text.

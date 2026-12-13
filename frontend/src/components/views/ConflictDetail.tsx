@@ -24,6 +24,7 @@ export function ConflictDetail({ c }: { c: Rec }) {
   const me = useAppStore((s) => s.user);
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
 
   const prop: Rec | undefined = c.proposals?.[0];
   const history: Rec[] = c.reversal_history || [];
@@ -35,6 +36,9 @@ export function ConflictDetail({ c }: { c: Rec }) {
     new Map((c.sides || []).filter((s: Rec) => s.contributor).map((s: Rec) => [s.contributor.id, s.contributor])).values(),
   ) as Rec[];
   const waitingOn = people.filter((p) => !votes.some((a) => a.user_id === p.id));
+  const myKey = myVote?.decision_choice === "approve" ? myVote.selected_option_key : null;
+  const choice = picked ?? myKey;
+  const split = new Set(votes.filter((a) => a.decision_choice === "approve").map((a) => a.selected_option_key)).size > 1;
 
   async function vote(action: "approve" | "reject", optionKey?: string) {
     if (!prop) return;
@@ -48,6 +52,7 @@ export function ConflictDetail({ c }: { c: Rec }) {
           comment: action === "approve" ? `Chose option ${optionKey}` : "None of these options work",
         }),
       });
+      setPicked(null);
       if (res.decision) {
         setFeedback(`Decided: ${res.decision.decision_code}. Work on this can continue.`);
       } else if (action === "reject") {
@@ -55,8 +60,10 @@ export function ConflictDetail({ c }: { c: Rec }) {
       } else {
         const e = res.evaluation || {};
         setFeedback(
-          `Vote recorded. ${e.approval_count ?? "?"}/${e.min_approvals ?? "?"} votes` +
-            (e.missing_stakeholders?.length ? `, waiting on ${e.missing_stakeholders.length} more.` : "."),
+          e.split
+            ? `Vote recorded. Votes are split (${Object.entries(e.votes_by_option || {}).map(([k, n]) => `${k}: ${n}`).join(", ")}); nothing is decided until everyone picks the same option.`
+            : `Vote recorded. ${e.approval_count ?? "?"}/${e.min_approvals ?? "?"} votes` +
+                (e.missing_stakeholders?.length ? `, waiting on ${e.missing_stakeholders.length} more.` : "."),
         );
       }
       ["conflicts", "decisions", "intents"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
@@ -96,14 +103,14 @@ export function ConflictDetail({ c }: { c: Rec }) {
           <div className="space-y-2">
             {prop.options.map((opt: Rec) => {
               const voters = votes.filter((a) => a.decision_choice === "approve" && a.selected_option_key === opt.option_key);
-              const mine = myVote?.decision_choice === "approve" && myVote.selected_option_key === opt.option_key;
+              const mine = choice === opt.option_key;
               const chosen = !open && prop.status === "Approved" && prop.selected_option_key === opt.option_key;
               return (
                 <button
                   key={opt.id}
                   type="button"
                   disabled={!open || busy !== null}
-                  onClick={() => vote("approve", opt.option_key)}
+                  onClick={() => setPicked(opt.option_key)}
                   className={`w-full text-left flex items-start gap-3 p-3 rounded-lg border transition disabled:cursor-default ${
                     mine || chosen
                       ? "border-blue-500 bg-blue-500/5 ring-1 ring-blue-500"
@@ -130,7 +137,6 @@ export function ConflictDetail({ c }: { c: Rec }) {
                     )}
                   </span>
                   {(mine || chosen) && <Check className="w-4 h-4 text-blue-500 shrink-0 mt-1.5" />}
-                  {busy === opt.option_key && <span className="text-[11px] text-[var(--text-muted)] mt-1.5">…</span>}
                 </button>
               );
             })}
@@ -142,13 +148,36 @@ export function ConflictDetail({ c }: { c: Rec }) {
                 </span>
               </p>
             )}
+            {open && (
+              <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+                {myKey && (
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    Your vote: option {myKey}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={!choice || choice === myKey || busy !== null}
+                  onClick={() => choice && vote("approve", choice)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:hover:bg-blue-600 text-white text-xs font-semibold"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  {busy ? "Submitting…" : !choice ? "Pick an option" : myKey && choice !== myKey ? `Change my vote to ${choice}` : myKey ? "Vote submitted" : `Submit vote for ${choice}`}
+                </button>
+              </div>
+            )}
+            {open && split && (
+              <p className="text-[11px] p-2 rounded border border-amber-500/40 bg-amber-500/10">
+                Votes are split, so nothing is decided yet. Anyone can change their vote until everyone picks the same option.
+              </p>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--text-muted)]">
               <span>
                 {open
                   ? waitingOn.length
                     ? `Waiting on ${waitingOn.map((p) => p.full_name || p.username).join(", ")}. Work on this is paused until the team decides.`
                     : "Everyone involved has voted."
-                  : `Proposal ${prop.status.toLowerCase()}.`}
+                  : `Proposal ${prop.status.toLowerCase()}. Votes can no longer change.`}
               </span>
               {open && (
                 <button type="button" onClick={() => vote("reject")} disabled={busy !== null} className="underline hover:text-rose-500">

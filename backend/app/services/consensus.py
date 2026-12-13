@@ -68,6 +68,12 @@ def evaluate_proposal_consensus(db: Session, proposal: ResolutionProposal) -> di
     rejected_votes = [a for a in approvals if a.decision_choice == "reject"]
     approve_votes = [a for a in approvals if a.decision_choice == "approve"]
     approver_ids = {a.user_id for a in approve_votes}
+    # Approvals only count together when they are for the same option: split votes wait until someone changes theirs.
+    by_option: dict[str, set[uuid.UUID]] = {}
+    for a in approve_votes:
+        by_option.setdefault(a.selected_option_key or proposal.selected_option_key, set()).add(a.user_id)
+    split = len(by_option) > 1
+    agreed_option = next(iter(by_option)) if len(by_option) == 1 else None
 
     # Check if any security intent is attached -> require project_admin
     stakeholder_ids: set[uuid.UUID] = set()
@@ -94,7 +100,7 @@ def evaluate_proposal_consensus(db: Session, proposal: ResolutionProposal) -> di
 
     if rejected_votes:
         status_out = "Rejected"
-    elif len(approver_ids) >= min_approvals and not missing_roles and not missing_stakeholders:
+    elif not split and len(approver_ids) >= min_approvals and not missing_roles and not missing_stakeholders:
         status_out = "Approved"
     else:
         status_out = "Awaiting Approval"
@@ -107,6 +113,9 @@ def evaluate_proposal_consensus(db: Session, proposal: ResolutionProposal) -> di
         "missing_stakeholders": missing_stakeholders,
         "related_intent_ids": related_intent_ids,
         "stakeholder_ids": [str(s) for s in stakeholder_ids],
+        "split": split,
+        "agreed_option": agreed_option,
+        "votes_by_option": {k: len(v) for k, v in sorted(by_option.items())},
     }
 
 
@@ -173,6 +182,7 @@ def cast_proposal_vote(
             {"proposal_id": str(proposal.id), "by": user.username},
         )
     elif eval_res["status"] == "Approved":
+        proposal.selected_option_key = eval_res["agreed_option"] or proposal.selected_option_key
         # Create immutable Decision Record if not already created for this proposal version
         existing_dec = (
             db.query(Decision)

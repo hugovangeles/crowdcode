@@ -36,11 +36,9 @@ export default function ConflictRoomPage() {
           ) : !conflict.data ? (
             <div className="cc-card p-6 text-sm text-[var(--text-muted)]">Loading conflict…</div>
           ) : (
+            // Discuss first (left), then decide (right).
             <div className="grid xl:grid-cols-5 gap-5 items-start">
               <div className="xl:col-span-3">
-                <ConflictDetail c={conflict.data} />
-              </div>
-              <div className="xl:col-span-2 xl:sticky xl:top-20">
                 {conflict.data.room_id ? (
                   <DiscussionThread roomId={conflict.data.room_id} />
                 ) : (
@@ -48,6 +46,9 @@ export default function ConflictRoomPage() {
                     This conflict has no discussion room.
                   </div>
                 )}
+              </div>
+              <div className="xl:col-span-2 xl:sticky xl:top-20">
+                <ConflictDetail c={conflict.data} />
               </div>
             </div>
           )}
